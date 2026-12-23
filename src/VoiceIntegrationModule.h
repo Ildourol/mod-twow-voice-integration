@@ -949,13 +949,13 @@ private:
     bool m_worldChatAudioEnabled = false;
     bool m_sayVoiceEnabled = true;
     bool m_partyVoiceEnabled = true;
-    bool m_yellVoiceEnabled = false;
+    bool m_yellVoiceEnabled = true;
     bool m_whisperVoiceEnabled = false;
     bool m_raidVoiceEnabled = false;
     bool m_guildVoiceEnabled = false;
     bool m_officerVoiceEnabled = false;
-    bool m_npcSayVoiceEnabled = false;
-    bool m_npcYellVoiceEnabled = false;
+    bool m_npcSayVoiceEnabled = true;
+    bool m_npcYellVoiceEnabled = true;
     bool m_sttAutoAllChannels = false;
     bool m_allowBotVoice = true;
     float m_botsHearRadius = 40.0f;

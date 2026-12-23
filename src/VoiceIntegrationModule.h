@@ -331,7 +331,7 @@ public:
         std::size_t maxPendingPerRecipient = 64;
         std::size_t maxPendingTotal = 512;
         std::size_t dedupeCapacity = 1024;
-        std::uint64_t dedupeTtlMs = 5000;
+        std::uint64_t dedupeTtlMs = 1000;
         std::uint64_t pushTtlMs = 5000;
         std::size_t maxFramesPerFlush = 64;
         std::uint64_t bootEpoch = 0; // 0 => auto-assign unique per engine/boot
@@ -995,6 +995,8 @@ private:
     bool m_spatialIncludeParty = false;
     bool m_speakingIndicatorsEnabled = true;
     std::uint32_t m_maxConcurrentVoices = 8u;
+    bool m_multiVoice2dParty = true;
+    std::uint32_t m_soundOnlyAckTimeoutMs = 5000u;
 
     std::shared_ptr<CloudAudioAdapter> m_cloud;
     std::shared_ptr<ServerAudioPipeline> m_serverAudio;

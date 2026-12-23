@@ -49,17 +49,29 @@ enum CapabilityFlags : std::uint32_t {
 
 // Spatial / multi-voice server TTS routeId namespace (top byte 0xFE reserved so
 // synthetic bot/NPC talker slots never collide with random human player routeIds).
+// Bit 55 partitions 2D non-spatial routes from 3D spatial routes inside 0xFE;
+// vMaNGOS HIGHGUID_PLAYER (0x0000), HIGHGUID_UNIT (0xF130), and HIGHGUID_PET (0xF140)
+// all have bit 55 == 0, so zero GUID bits are lost for 3D spatial routes.
 static constexpr std::size_t kSpatialTtsRoutePrefixBytes = 8;
 static constexpr std::uint64_t kSyntheticTtsRouteIdPrefix = 0xFE00000000000000ULL;
+static constexpr std::uint64_t kSynthetic2dTtsRouteBit = 0x0080000000000000ULL;
 
 inline bool IsSyntheticTtsRouteId(std::uint64_t routeId) noexcept {
     return (routeId & 0xFF00000000000000ULL) == kSyntheticTtsRouteIdPrefix;
 }
 
 inline std::uint64_t MakeSyntheticTtsRouteId(std::uint64_t speakerGuid) noexcept {
-    std::uint64_t low = speakerGuid & 0x00FFFFFFFFFFFFFFULL;
+    std::uint64_t low = speakerGuid & 0x007FFFFFFFFFFFFFULL;
     if (low == 0) low = 1u;
     return kSyntheticTtsRouteIdPrefix | low;
+}
+
+inline std::uint64_t MakeSynthetic2dTtsRouteId(std::uint64_t speakerGuid) noexcept {
+    return MakeSyntheticTtsRouteId(speakerGuid) | kSynthetic2dTtsRouteBit;
+}
+
+inline bool IsSynthetic2dTtsRouteId(std::uint64_t routeId) noexcept {
+    return IsSyntheticTtsRouteId(routeId) && ((routeId & kSynthetic2dTtsRouteBit) != 0);
 }
 
 inline void WriteLe64(std::uint8_t out[8], std::uint64_t value) noexcept {

@@ -78,6 +78,8 @@ struct ModuleRuntimeConfig {
     std::uint32_t spatialUpdateMs = 250u;
     bool spatialIncludeParty = false;
     bool speakingIndicatorsEnabled = true;
+    bool multiVoice2dParty = true;
+    std::uint32_t soundOnlyAckTimeoutMs = 5000u;
     VoiceIntegrationEngine::Config engine;
     CloudAudioConfig cloud;
     ServerOffloadConfig offload;
@@ -172,11 +174,13 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.engine.dedupeCapacity = static_cast<std::size_t>(
         ClampConfigInt("TwowVoiceIntegration.DedupeCapacity", 1024, 1, 8192));
     cfg.engine.dedupeTtlMs = static_cast<std::uint64_t>(
-        ClampConfigInt("TwowVoiceIntegration.DedupeTtlMs", 5000, 100, 60000));
+        ClampConfigInt("TwowVoiceIntegration.DedupeTtlMs", 1000, 100, 60000));
     cfg.engine.pushTtlMs = static_cast<std::uint64_t>(
         ClampConfigInt("TwowVoiceIntegration.PushTtlMs", 5000, 100, 60000));
     cfg.engine.maxFramesPerFlush = static_cast<std::size_t>(
         ClampConfigInt("TwowVoiceIntegration.MaxFramesPerFlush", 64, 1, 256));
+    cfg.soundOnlyAckTimeoutMs = static_cast<std::uint32_t>(
+        ClampConfigInt("TwowVoiceIntegration.SoundOnlyAckTimeoutMs", 5000, 1000, 15000));
 
     CloudAudioConfig& cloud = cfg.cloud;
     cloud.preset = ParsePreset(sConfig.GetStringDefault("TwowVoiceIntegration.Preset", "hybrid"));
@@ -281,10 +285,31 @@ ModuleRuntimeConfig LoadModuleConfig() {
     if (offload.maxUtteranceSec == 0) offload.maxUtteranceSec = kMaxUtteranceSeconds;
     offload.allowMultiVoice = sConfig.GetBoolDefault(
         "TwowVoiceIntegration.ServerOffload.AllowMultiVoice", true);
+    cfg.multiVoice2dParty = sConfig.GetBoolDefault(
+        "TwowVoiceIntegration.ServerOffload.MultiVoice2dParty", true);
+    float ttsSpeed = sConfig.GetFloatDefault(
+        "TwowVoiceIntegration.ServerOffload.TtsSpeed", 0.85f);
+    if (!std::isfinite(ttsSpeed) || ttsSpeed <= 0.0f) ttsSpeed = 0.85f;
+    if (ttsSpeed < 0.65f) ttsSpeed = 0.65f;
+    if (ttsSpeed > 1.35f) ttsSpeed = 1.35f;
+    offload.ttsSpeed = ttsSpeed;
+    offload.sameSpeakerGapMs = static_cast<std::uint32_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.SameSpeakerGapMs", 400, 0, 2000));
+    offload.maxPerSpeakerQueueSeconds = static_cast<std::uint32_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxPerSpeakerQueueSeconds", 120, 15, 300));
     offload.maxTtsQueue = static_cast<std::size_t>(
-        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxTtsQueue", 64, 8, 256));
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxTtsQueue", 128, 8, 512));
+    offload.ttsJobExpiryMs = static_cast<std::uint32_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.TtsJobExpiryMs", 30000, 5000, 60000));
+    offload.maxSttQueue = static_cast<std::size_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxSttQueue", 16, 4, 128));
+    offload.maxTtsCacheEntries = static_cast<std::size_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxTtsCacheEntries", 128, 0, 2048));
+    const int ttsCacheMb = ClampConfigInt(
+        "TwowVoiceIntegration.ServerOffload.MaxTtsCacheMb", 8, 0, 128);
+    offload.maxTtsCacheBytes = static_cast<std::size_t>(ttsCacheMb) * 1024u * 1024u;
     offload.maxConcurrentVoices = static_cast<std::uint32_t>(
-        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices", 8, 1, 8));
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices", 8, 1, 16));
     offload.multiVoiceSynthWorkers = static_cast<std::uint32_t>(
         ClampConfigInt("TwowVoiceIntegration.ServerOffload.MultiVoiceSynthWorkers", 2, 1, 4));
     offload.debugLogging = cfg.debugLogging;
@@ -424,6 +449,10 @@ bool ServerOffloadConfigEquals(const ServerOffloadConfig& a, const ServerOffload
            a.sttModelVariant == b.sttModelVariant &&
            a.opusBitrateBps == b.opusBitrateBps &&
            a.maxUtteranceSec == b.maxUtteranceSec &&
+           std::fabs(a.ttsSpeed - b.ttsSpeed) <= 0.001f &&
+           a.sameSpeakerGapMs == b.sameSpeakerGapMs &&
+           a.maxPerSpeakerQueueSeconds == b.maxPerSpeakerQueueSeconds &&
+           a.ttsJobExpiryMs == b.ttsJobExpiryMs &&
            a.maxTtsQueue == b.maxTtsQueue &&
            a.maxSttQueue == b.maxSttQueue &&
            a.maxTtsCacheEntries == b.maxTtsCacheEntries &&
@@ -1109,7 +1138,8 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
         }
         ResolveSpatialRouteForListenerLocked(evt.intendedRecipientGuid, scope, evt.speakerGuid,
                                              spatialRouteId);
-        if (spatialRouteId == 0 && m_speakingIndicatorsEnabled) {
+        if ((spatialRouteId == 0 || twow_voice::IsSynthetic2dTtsRouteId(spatialRouteId)) &&
+            m_speakingIndicatorsEnabled) {
             std::unordered_map<std::uint64_t, bool>::const_iterator sit =
                 m_playerSpeakingIndCapable.find(evt.intendedRecipientGuid);
             if (sit != m_playerSpeakingIndCapable.end() && sit->second) {
@@ -1193,7 +1223,7 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
         tx.speakerName = evt.speakerName;
         tx.scope = scope;
         tx.text = sanitized;
-        tx.deadlineMs = nowMs + 2500ULL;
+        tx.deadlineMs = nowMs + static_cast<std::uint64_t>(m_soundOnlyAckTimeoutMs);
         tx.state = SoundOnlyTransactionState::PendingStart;
         m_pendingSoundOnly[pendingKey] = tx;
     }
@@ -1220,7 +1250,8 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
         m_pendingSoundOnly.erase(pendingKey);
         return false;
     }
-    if (spatialRouteId != 0) {
+    const bool isSpatial3d = (spatialRouteId != 0 && !twow_voice::IsSynthetic2dTtsRouteId(spatialRouteId));
+    if (isSpatial3d) {
         std::vector<std::uint64_t> evictedRoutes;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -1446,19 +1477,32 @@ bool VoiceIntegrationModule::ResolveSpatialRouteForListenerLocked(
     std::uint64_t& outRouteId) const {
     outRouteId = 0;
     if (listenerGuid == 0 || speakerGuid == 0) return false;
-    if (!m_spatialAudioEnabled) return false;
-    bool includeParty = m_spatialIncludeParty;
-    std::unordered_map<std::uint64_t, PlayerVoicePrefs>::const_iterator pit =
-        m_playerVoicePrefs.find(listenerGuid);
-    if (pit != m_playerVoicePrefs.end()) {
-        includeParty = pit->second.includeParty;
-    }
-    if (!IsSpatialSpeechScope(scope, includeParty)) return false;
     std::unordered_map<std::uint64_t, bool>::const_iterator capIt =
         m_playerSpatialTtsCapable.find(listenerGuid);
     if (capIt == m_playerSpatialTtsCapable.end() || !capIt->second) return false;
-    outRouteId = MakeSyntheticTtsRouteId(speakerGuid);
-    return outRouteId != 0;
+
+    bool useSpatial3d = false;
+    if (m_spatialAudioEnabled) {
+        bool includeParty = m_spatialIncludeParty;
+        std::unordered_map<std::uint64_t, PlayerVoicePrefs>::const_iterator pit =
+            m_playerVoicePrefs.find(listenerGuid);
+        if (pit != m_playerVoicePrefs.end()) {
+            includeParty = pit->second.includeParty;
+        }
+        useSpatial3d = IsSpatialSpeechScope(scope, includeParty);
+    }
+
+    if (useSpatial3d) {
+        outRouteId = MakeSyntheticTtsRouteId(speakerGuid);
+        return outRouteId != 0;
+    }
+
+    if (m_multiVoice2dParty && m_offloadConfig.allowMultiVoice) {
+        outRouteId = twow_voice::MakeSynthetic2dTtsRouteId(speakerGuid);
+        return outRouteId != 0;
+    }
+
+    return false;
 }
 
 void VoiceIntegrationModule::TrackSpatialTtsLocked(
@@ -1470,6 +1514,7 @@ void VoiceIntegrationModule::TrackSpatialTtsLocked(
     std::uint64_t nowMs,
     std::vector<std::uint64_t>* outEvictedRoutes) {
     if (listenerGuid == 0 || speakerGuid == 0 || routeId == 0) return;
+    if (twow_voice::IsSynthetic2dTtsRouteId(routeId)) return;
     std::unordered_map<std::uint64_t, SpatialTrackedSpeaker>& perListener =
         m_activeSpatialSpeakers[listenerGuid];
     if (perListener.find(routeId) == perListener.end() &&
@@ -2175,6 +2220,8 @@ void VoiceIntegrationModule::Initialize() {
         m_spatialIncludeParty = cfg.spatialIncludeParty;
         m_speakingIndicatorsEnabled = cfg.speakingIndicatorsEnabled;
         m_maxConcurrentVoices = cfg.offload.allowMultiVoice ? cfg.offload.maxConcurrentVoices : 1u;
+        m_multiVoice2dParty = cfg.multiVoice2dParty;
+        m_soundOnlyAckTimeoutMs = cfg.soundOnlyAckTimeoutMs;
         m_lastSpatialUpdateMs = 0;
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -2374,6 +2421,8 @@ void VoiceIntegrationModule::Reload() {
         m_spatialIncludeParty = cfg.spatialIncludeParty;
         m_speakingIndicatorsEnabled = cfg.speakingIndicatorsEnabled;
         m_maxConcurrentVoices = cfg.offload.allowMultiVoice ? cfg.offload.maxConcurrentVoices : 1u;
+        m_multiVoice2dParty = cfg.multiVoice2dParty;
+        m_soundOnlyAckTimeoutMs = cfg.soundOnlyAckTimeoutMs;
         m_lastSpatialUpdateMs = 0;
         const bool standaloneConfigChanged =
             oldMediaBindHost != cfg.standalone.mediaBindHost ||
@@ -3112,7 +3161,8 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
         offload = m_serverAudio;
         ResolveSpatialRouteForListenerLocked(recipientGuid, acceptedMeta.scope,
                                              acceptedMeta.speakerGuid, spatialRouteId);
-        if (spatialRouteId == 0 && m_speakingIndicatorsEnabled) {
+        if ((spatialRouteId == 0 || twow_voice::IsSynthetic2dTtsRouteId(spatialRouteId)) &&
+            m_speakingIndicatorsEnabled) {
             std::unordered_map<std::uint64_t, bool>::const_iterator sit =
                 m_playerSpeakingIndCapable.find(recipientGuid);
             if (sit != m_playerSpeakingIndCapable.end() && sit->second) {
@@ -3141,13 +3191,14 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
                      static_cast<unsigned>(req.text.size()),
                      submitted ? 1 : 0);
         }
-        if (submitted && spatialRouteId != 0) {
+        const bool isSpatial3d = (spatialRouteId != 0 && !twow_voice::IsSynthetic2dTtsRouteId(spatialRouteId));
+        if (submitted && isSpatial3d) {
             std::lock_guard<std::mutex> lock(m_stateMutex);
             const bool isYell = (acceptedMeta.scope == SpeechScope::Yell ||
                                  acceptedMeta.scope == SpeechScope::NpcYell);
             TrackSpatialTtsLocked(recipientGuid, acceptedMeta.speakerGuid, spatialRouteId,
                                   isYell, acceptedMeta.text, nowMs, nullptr);
-        } else if (submitted && spatialRouteId == 0 && queueSpeakingFallback) {
+        } else if (submitted && queueSpeakingFallback) {
             std::lock_guard<std::mutex> lock(m_stateMutex);
             if (m_pendingSpeakingFrames.size() < kMaxPendingSpeakingFrames) {
                 PendingSpeakingIndicator pending;

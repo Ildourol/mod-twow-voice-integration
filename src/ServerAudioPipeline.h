@@ -122,15 +122,19 @@ struct ServerOffloadConfig {
 
     std::uint32_t opusBitrateBps = 28000;
     std::uint32_t maxUtteranceSec = kMaxUtteranceSeconds;
-    std::size_t maxTtsQueue = 64;
-    std::size_t maxSttQueue = 16;
-    std::size_t maxTtsCacheEntries = 128;
-    std::size_t maxTtsCacheBytes = 8u * 1024u * 1024u;
+    std::size_t maxTtsQueue = 128u;                    // clamped to 8..512
+    std::size_t maxSttQueue = 16u;                     // clamped to 4..128
+    std::size_t maxTtsCacheEntries = 128u;             // clamped to 0..2048
+    std::size_t maxTtsCacheBytes = 8u * 1024u * 1024u; // clamped to 0..128 MiB
+    float ttsSpeed = 0.85f;                            // clamped to 0.65..1.35
+    std::uint32_t sameSpeakerGapMs = 400u;             // clamped to 0..2000 (0 disables)
+    std::uint32_t maxPerSpeakerQueueSeconds = 120u;    // clamped to 15..300
+    std::uint32_t ttsJobExpiryMs = 30000u;             // clamped to 5000..60000
     bool debugLogging = false;
 
     // Multi-voice TTS worker pool & concurrent pacer streams (clamped at use).
     bool allowMultiVoice = true;
-    std::uint32_t maxConcurrentVoices = 8u;   // clamped to 1..8 active streams per listener
+    std::uint32_t maxConcurrentVoices = 8u;   // clamped to 1..16 active streams per listener
     std::uint32_t multiVoiceSynthWorkers = 2u; // clamped to 1..4 isolated TTS worker subprocesses
 };
 

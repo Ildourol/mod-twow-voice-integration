@@ -32,6 +32,11 @@
 #     Default: 1
 TwowVoiceIntegration.Enable = 1
 
+# TwowVoiceIntegration.Debug
+#     Enables verbose diagnostic logging for control frames, STT routing, and TTS submission.
+#     Default: 0
+TwowVoiceIntegration.Debug = 0
+
 # TwowVoiceIntegration.AddonTapEnabled
 #     Observe-only SMSG_MESSAGECHAT tap. SERVERHOOK_CAN_PACKET_SEND always returns true.
 #     LANG_ADDON frames are skipped without parsing.
@@ -57,9 +62,16 @@ TwowVoiceIntegration.MaxFramesPerFlush = 64
 
 # TwowVoiceIntegration.DedupeCapacity / DedupeTtlMs / PushTtlMs
 #     Short-TTL bounded LRU dedupe for repeated recipient chat taps and pending push expiry.
+#     DedupeTtlMs is clamped 100..60000 (default 1000; previous 5000 ms suppressed repeated short lines).
 TwowVoiceIntegration.DedupeCapacity = 1024
-TwowVoiceIntegration.DedupeTtlMs = 5000
+TwowVoiceIntegration.DedupeTtlMs = 1000
 TwowVoiceIntegration.PushTtlMs = 5000
+
+# TwowVoiceIntegration.SoundOnlyAckTimeoutMs
+#     Timeout in milliseconds waiting for client V1|PLAY_ACK|start before restoring a sound-only
+#     bot reply into visible chat. Clamped 1000..15000.
+#     Default: 5000
+TwowVoiceIntegration.SoundOnlyAckTimeoutMs = 5000
 
 # --------------------------------------------
 # 2. VOICE PRESET / CLOUD AUDIO POLICY
@@ -289,13 +301,36 @@ TwowVoiceIntegration.ServerOffload.SttModelVariant = base-q8_0
 # Target Opus bitrate for server-generated 48 kHz/20 ms TTS frames (16000..48000 bps).
 TwowVoiceIntegration.ServerOffload.OpusBitrateBps = 28000
 
-# Multi-voice server TTS:
-#   AllowMultiVoice        : allow multiple concurrent per-listener TTS voices (default 1 = ON)
-#   MaxConcurrentVoices    : max active per-listener TTS streams, clamped 1..8 (default 4)
-#   MultiVoiceSynthWorkers : isolated TTS worker subprocesses, clamped 1..4 (default 2)
+# Multi-voice server TTS & queue/cache tuning:
+#   AllowMultiVoice           : allow multiple concurrent per-listener TTS voices (default 1 = ON)
+#   MaxConcurrentVoices       : max active per-listener TTS streams, clamped 1..16 (default 8)
+#   MultiVoiceSynthWorkers    : isolated TTS worker subprocesses, clamped 1..4 (default 2; use 3 on 8+ core hosts)
+#   MaxTtsQueue               : max queued TTS synthesis jobs, clamped 8..512 (default 128)
+#   TtsSpeed                  : TTS playback speed multiplier, clamped 0.65..1.35 (default 0.85;
+#                               PocketTTS WSOLA quantized to 0.05 steps; NaN/inf/<=0 falls back to 0.85)
+#   SameSpeakerGapMs          : pause inserted between back-to-back utterances from the same speaker,
+#                               clamped 0..2000 ms (default 400; 0 disables; injects silent 20 ms Opus frames)
+#   MultiVoice2dParty         : isolate concurrent non-3D/2D speakers via 0xFE80... route namespace
+#                               without 3D distance fade or stereo pan, 0..1 (default 1)
+#   MaxPerSpeakerQueueSeconds : max buffered audio per speaker stream, clamped 15..300 s
+#                               (default 120 = 6000 frames of 20 ms Opus)
+#   TtsJobExpiryMs            : max age of a queued TTS synthesis job before expiry,
+#                               clamped 5000..60000 ms (default 30000)
+#   MaxSttQueue               : max queued STT transcription jobs, clamped 4..128 (default 16)
+#   MaxTtsCacheEntries        : max cached NPC TTS clips, clamped 0..2048 (default 128; 0 disables)
+#   MaxTtsCacheMb             : max memory for cached NPC TTS clips, clamped 0..128 MiB (default 8)
 TwowVoiceIntegration.ServerOffload.AllowMultiVoice = 1
-TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices = 4
+TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices = 8
 TwowVoiceIntegration.ServerOffload.MultiVoiceSynthWorkers = 2
+TwowVoiceIntegration.ServerOffload.MaxTtsQueue = 128
+TwowVoiceIntegration.ServerOffload.TtsSpeed = 0.85
+TwowVoiceIntegration.ServerOffload.SameSpeakerGapMs = 400
+TwowVoiceIntegration.ServerOffload.MultiVoice2dParty = 1
+TwowVoiceIntegration.ServerOffload.MaxPerSpeakerQueueSeconds = 120
+TwowVoiceIntegration.ServerOffload.TtsJobExpiryMs = 30000
+TwowVoiceIntegration.ServerOffload.MaxSttQueue = 16
+TwowVoiceIntegration.ServerOffload.MaxTtsCacheEntries = 128
+TwowVoiceIntegration.ServerOffload.MaxTtsCacheMb = 8
 
 # --------------------------------------------
 # 5. SPATIAL TTS (3D DISTANCE LOUDNESS & STEREO PAN)
@@ -338,3 +373,18 @@ TwowVoiceIntegration.SpatialIncludeParty = 0
 #     speaking indicator frames for bots/NPCs on clients advertising CAP_SPEAKING_IND (0x100).
 #     Default: 1
 TwowVoiceIntegration.SpeakingIndicatorsEnabled = 1
+
+# --------------------------------------------
+# 6. STANDALONE OFFLOAD RELAY (FALLBACK WHEN PROXIMITY RELAY IS ABSENT/DISABLED)
+# --------------------------------------------
+
+# TwowVoiceIntegration.Standalone.*
+#     Fallback encrypted UDP media relay and HTTP ticket server started automatically when
+#     ServerOffload.Enabled = 1 and mod-twow-proximity-voice has not claimed the TTS bus slot.
+#     Values below match the compiled defaults in LoadModuleConfig().
+TwowVoiceIntegration.Standalone.Enabled = 1
+TwowVoiceIntegration.Standalone.MediaBindHost = 0.0.0.0
+TwowVoiceIntegration.Standalone.MediaBindPort = 9442
+TwowVoiceIntegration.Standalone.AdvertiseHost = 127.0.0.1
+TwowVoiceIntegration.Standalone.TicketBindHost = 127.0.0.1
+TwowVoiceIntegration.Standalone.TicketBindPort = 9444

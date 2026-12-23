@@ -27,8 +27,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <utility>
 
 namespace twow_voice {
@@ -60,6 +62,51 @@ std::uint32_t NextNonZeroJobIdAtomic(std::atomic<std::uint32_t>& counter) {
 
 std::uint32_t ClampU32(std::uint32_t value, std::uint32_t lo, std::uint32_t hi) {
     return value < lo ? lo : (value > hi ? hi : value);
+}
+
+std::size_t ClampSize(std::size_t value, std::size_t lo, std::size_t hi) {
+    return value < lo ? lo : (value > hi ? hi : value);
+}
+
+float ClampFloat(float value, float lo, float hi, float fallback) {
+    if (!std::isfinite(value) || value <= 0.0f) return fallback;
+    return value < lo ? lo : (value > hi ? hi : value);
+}
+
+void NormalizeOffloadConfig(ServerOffloadConfig& normalized) {
+    if (normalized.maxUtteranceSec == 0) normalized.maxUtteranceSec = kMaxUtteranceSeconds;
+    if (normalized.maxUtteranceSec > kMaxUtteranceSeconds) normalized.maxUtteranceSec = kMaxUtteranceSeconds;
+    normalized.sttLanguage = SanitizeSttLanguageCode(normalized.sttLanguage);
+    if (normalized.sttLanguage.empty()) normalized.sttLanguage = "en";
+    normalized.sttSecondaryLanguage = SanitizeSttLanguageCode(normalized.sttSecondaryLanguage);
+    normalized.ttsSpeed = ClampFloat(normalized.ttsSpeed, 0.65f, 1.35f, 0.85f);
+    normalized.sameSpeakerGapMs = ClampU32(normalized.sameSpeakerGapMs, 0u, 2000u);
+    normalized.maxPerSpeakerQueueSeconds = ClampU32(normalized.maxPerSpeakerQueueSeconds, 15u, 300u);
+    normalized.ttsJobExpiryMs = ClampU32(normalized.ttsJobExpiryMs, 5000u, 60000u);
+    normalized.maxConcurrentVoices = ClampU32(normalized.maxConcurrentVoices, 1u, 16u);
+    normalized.maxTtsQueue = ClampSize(normalized.maxTtsQueue, 8u, 512u);
+    normalized.maxSttQueue = ClampSize(normalized.maxSttQueue, 4u, 128u);
+    normalized.maxTtsCacheEntries = ClampSize(normalized.maxTtsCacheEntries, 0u, 2048u);
+    normalized.maxTtsCacheBytes = ClampSize(
+        normalized.maxTtsCacheBytes, 0u, static_cast<std::size_t>(128u) * 1024u * 1024u);
+}
+
+std::vector<std::uint64_t> DeduplicateNonZeroGuids(const std::vector<std::uint64_t>& in) {
+    std::vector<std::uint64_t> out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        const std::uint64_t g = in[i];
+        if (g == 0) continue;
+        bool seen = false;
+        for (std::size_t j = 0; j < out.size(); ++j) {
+            if (out[j] == g) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) out.push_back(g);
+    }
+    return out;
 }
 
 struct PacerStreamKey {
@@ -524,9 +571,29 @@ bool EncodePcm24kToOpusFramesLimited(const std::int16_t* pcm24k,
 #endif
 }
 
+std::vector<std::uint8_t> BuildSilentOpusFrame(std::uint32_t bitrateBps) {
+#ifdef TWOW_VOICE_HAS_OPUS
+    // 20 ms of silence at 24 kHz = 480 mono int16 samples.
+    static const std::size_t kSilentSamples24k = kTtsSampleRateHz * kOpusFrameMs / 1000u;
+    std::vector<std::int16_t> zeros(kSilentSamples24k, 0);
+    std::vector<std::vector<std::uint8_t> > frames;
+    const std::size_t maxOpusBytes = kMaxOpusPayloadBytes - kSpatialTtsRoutePrefixBytes;
+    if (EncodePcm24kToOpusFramesLimited(zeros.data(), zeros.size(), bitrateBps,
+                                        maxOpusBytes, frames) &&
+        frames.size() == 1u && !frames[0].empty()) {
+        return frames[0];
+    }
+#else
+    (void)bitrateBps;
+#endif
+    return std::vector<std::uint8_t>();
+}
+
 } // namespace
 
 struct ServerAudioPipeline::Impl {
+    typedef std::shared_ptr<const std::vector<std::vector<std::uint8_t> > > SharedFrames;
+
     struct CachedTtsOpus {
         std::vector<std::vector<std::uint8_t> > frames;
         std::size_t bytes = 0;
@@ -540,6 +607,45 @@ struct ServerAudioPipeline::Impl {
         std::deque<QueuedFrame> queue;
         std::uint64_t nextSendMs = 0;
         std::uint64_t createdSequence = 0;
+    };
+
+    struct OrderedResult {
+        SharedFrames frames;
+        std::uint64_t spatialRouteId = 0;
+        std::uint64_t listenerGuid = 0;
+        std::uint64_t readyAtMs = 0;
+        bool ok = false;
+    };
+
+    struct StreamOrderState {
+        std::uint64_t nextAssignSeq = 1;
+        std::uint64_t nextEnqueueSeq = 1;
+        std::uint64_t epoch = 0;
+        bool draining = false;
+        std::map<std::uint64_t, OrderedResult> pending;
+    };
+
+    struct StreamTicket {
+        PacerStreamKey key;
+        std::uint64_t streamSeq = 0;
+        std::uint64_t epoch = 0;
+    };
+
+    struct InternalTtsJob {
+        ServerTtsJobRequest req;
+        std::vector<StreamTicket> tickets;
+    };
+
+    struct ReadyBatch {
+        PacerStreamKey key;
+        std::uint64_t epoch = 0;
+        SharedFrames frames;
+        bool ok = false;
+    };
+
+    struct OwnedDrain {
+        PacerStreamKey key;
+        std::uint64_t epoch = 0;
     };
 
     struct SttUtteranceJob {
@@ -568,22 +674,30 @@ struct ServerAudioPipeline::Impl {
         if (fn) fn(msg);
     }
 
+    // Lock ordering rule: NEVER hold pacerMutex while acquiring ttsQueueMutex,
+    // and never nest ttsQueueMutex with cacheMutex, logMutex, or stt* mutexes.
     std::mutex ttsQueueMutex;
     std::condition_variable ttsQueueCv;
-    std::deque<ServerTtsJobRequest> ttsJobs;
+    std::deque<InternalTtsJob> ttsJobs;
+    std::unordered_map<PacerStreamKey, StreamOrderState, PacerStreamKeyHash> streamOrderStates;
+    std::unordered_map<std::uint64_t, std::uint64_t> playerOrderEpochs;
 
     std::mutex cacheMutex;
     std::list<std::string> cacheLru;
     std::unordered_map<std::string, CachedTtsOpus> cacheMap;
     std::size_t cacheBytes = 0;
+    std::uint64_t cacheGeneration = 0;
 
     mutable std::mutex pacerMutex;
     std::condition_variable pacerCv;
     std::unordered_map<PacerStreamKey, ListenerPacerEntry, PacerStreamKeyHash> pacers;
     std::unordered_map<PacerStreamKey, std::uint64_t, PacerStreamKeyHash> pacerLastSentMs;
+    std::unordered_map<std::uint64_t, std::uint64_t> pacerCancelEpochs;
+    std::vector<std::uint8_t> silentOpusFrame;
     std::uint64_t lastSentSweepMs = 0;
     std::uint64_t pacerSequence = 0;
     std::uint64_t nonResetSendDropCount = 0;
+    std::uint64_t pacerOverflowDropCount = 0;
 
     static const std::uint64_t kPacerLastSentTtlMs = 60000ULL;
     static const std::uint64_t kPacerLastSentSweepIntervalMs = 5000ULL;
@@ -665,9 +779,193 @@ struct ServerAudioPipeline::Impl {
         return true;
     }
 
+    static ListenerPacerEntry::QueuedFrame MakeFramedPacket(const std::vector<std::uint8_t>& opus,
+                                                            std::uint64_t spatialRouteId,
+                                                            std::uint16_t baseFlags) {
+        ListenerPacerEntry::QueuedFrame f;
+        if (spatialRouteId != 0) {
+            f.opus.resize(kSpatialTtsRoutePrefixBytes + opus.size());
+            WriteLe64(f.opus.data(), spatialRouteId);
+            std::memcpy(f.opus.data() + kSpatialTtsRoutePrefixBytes,
+                        opus.data(), opus.size());
+        } else {
+            f.opus = opus;
+        }
+        f.flags = baseFlags;
+        return f;
+    }
+
+    // Caller must hold ttsQueueMutex.
+    StreamTicket AssignStreamTicketLocked(std::uint64_t listenerGuid, std::uint64_t spatialRouteId) {
+        PacerStreamKey key;
+        key.listenerGuid = listenerGuid;
+        key.spatialRouteId = spatialRouteId;
+
+        std::unordered_map<std::uint64_t, std::uint64_t>::const_iterator epIt =
+            playerOrderEpochs.find(listenerGuid);
+        const std::uint64_t currentEpoch = (epIt != playerOrderEpochs.end()) ? epIt->second : 0u;
+
+        StreamOrderState& st = streamOrderStates[key];
+        if (st.epoch != currentEpoch) {
+            st = StreamOrderState();
+            st.epoch = currentEpoch;
+        }
+
+        StreamTicket ticket;
+        ticket.key = key;
+        ticket.streamSeq = st.nextAssignSeq++;
+        ticket.epoch = st.epoch;
+        return ticket;
+    }
+
+    // Caller must hold ttsQueueMutex.
+    void RecordCompletionLocked(const StreamTicket& ticket,
+                                const SharedFrames& frames,
+                                bool ok,
+                                std::uint64_t nowMs,
+                                std::vector<ReadyBatch>& outBatches,
+                                std::vector<OwnedDrain>& outOwnedDrains) {
+        std::unordered_map<std::uint64_t, std::uint64_t>::const_iterator epIt =
+            playerOrderEpochs.find(ticket.key.listenerGuid);
+        const std::uint64_t currentEpoch = (epIt != playerOrderEpochs.end()) ? epIt->second : 0u;
+        if (ticket.epoch != currentEpoch) {
+            return;
+        }
+        std::unordered_map<PacerStreamKey, StreamOrderState,
+                           PacerStreamKeyHash>::iterator it = streamOrderStates.find(ticket.key);
+        if (it == streamOrderStates.end()) {
+            return;
+        }
+        StreamOrderState& st = it->second;
+        if (st.epoch != ticket.epoch || ticket.streamSeq < st.nextEnqueueSeq) {
+            return;
+        }
+
+        if (ticket.streamSeq == st.nextEnqueueSeq && !st.draining) {
+            ++st.nextEnqueueSeq;
+            bool pulledAny = false;
+            if (ok && frames && !frames->empty()) {
+                ReadyBatch b;
+                b.key = ticket.key;
+                b.epoch = ticket.epoch;
+                b.frames = frames;
+                b.ok = true;
+                outBatches.push_back(std::move(b));
+                pulledAny = true;
+            }
+            while (!st.pending.empty() && st.pending.begin()->first == st.nextEnqueueSeq) {
+                OrderedResult r = std::move(st.pending.begin()->second);
+                st.pending.erase(st.pending.begin());
+                ++st.nextEnqueueSeq;
+                if (r.ok && r.frames && !r.frames->empty()) {
+                    ReadyBatch b;
+                    b.key = ticket.key;
+                    b.epoch = ticket.epoch;
+                    b.frames = std::move(r.frames);
+                    b.ok = true;
+                    outBatches.push_back(std::move(b));
+                    pulledAny = true;
+                }
+            }
+            if (pulledAny) {
+                st.draining = true;
+                OwnedDrain od;
+                od.key = ticket.key;
+                od.epoch = ticket.epoch;
+                outOwnedDrains.push_back(od);
+            } else if (st.nextEnqueueSeq == st.nextAssignSeq && st.pending.empty()) {
+                streamOrderStates.erase(it);
+            }
+        } else {
+            OrderedResult r;
+            r.frames = frames;
+            r.spatialRouteId = ticket.key.spatialRouteId;
+            r.listenerGuid = ticket.key.listenerGuid;
+            r.readyAtMs = nowMs;
+            r.ok = ok;
+            st.pending[ticket.streamSeq] = std::move(r);
+        }
+    }
+
+    // Caller must hold NO mutexes. Enqueues ready batches strictly in per-key sequence order
+    // while keeping ttsQueueMutex and pacerMutex completely decoupled.
+    void DrainOrderedBatches(std::vector<ReadyBatch>& batches,
+                             std::vector<OwnedDrain>& ownedDrains) {
+        for (;;) {
+            for (std::size_t i = 0; i < batches.size(); ++i) {
+                if (batches[i].ok && batches[i].frames && !batches[i].frames->empty()) {
+                    std::vector<std::uint64_t> singleListener(1u, batches[i].key.listenerGuid);
+                    EnqueueOpusFrames(*batches[i].frames, singleListener,
+                                      batches[i].key.spatialRouteId,
+                                      true, batches[i].epoch);
+                }
+            }
+            batches.clear();
+            if (ownedDrains.empty()) break;
+
+            std::vector<OwnedDrain> stillOwned;
+            {
+                std::lock_guard<std::mutex> lock(ttsQueueMutex);
+                for (std::size_t i = 0; i < ownedDrains.size(); ++i) {
+                    const OwnedDrain& od = ownedDrains[i];
+                    std::unordered_map<PacerStreamKey, StreamOrderState,
+                                       PacerStreamKeyHash>::iterator it = streamOrderStates.find(od.key);
+                    if (it == streamOrderStates.end() || it->second.epoch != od.epoch) {
+                        continue;
+                    }
+                    StreamOrderState& st = it->second;
+                    bool pulledAny = false;
+                    while (!st.pending.empty() && st.pending.begin()->first == st.nextEnqueueSeq) {
+                        OrderedResult r = std::move(st.pending.begin()->second);
+                        st.pending.erase(st.pending.begin());
+                        ++st.nextEnqueueSeq;
+                        if (r.ok && r.frames && !r.frames->empty()) {
+                            ReadyBatch b;
+                            b.key = od.key;
+                            b.epoch = od.epoch;
+                            b.frames = std::move(r.frames);
+                            b.ok = true;
+                            batches.push_back(std::move(b));
+                            pulledAny = true;
+                        }
+                    }
+                    if (pulledAny) {
+                        stillOwned.push_back(od);
+                    } else {
+                        st.draining = false;
+                        if (st.nextEnqueueSeq == st.nextAssignSeq && st.pending.empty()) {
+                            streamOrderStates.erase(it);
+                        }
+                    }
+                }
+            }
+            ownedDrains.swap(stillOwned);
+        }
+    }
+
+    void CompleteJobTickets(const std::vector<StreamTicket>& tickets,
+                            const SharedFrames& frames,
+                            bool ok) {
+        if (tickets.empty()) return;
+        std::vector<ReadyBatch> batches;
+        std::vector<OwnedDrain> ownedDrains;
+        const std::uint64_t nowMs = SteadyMs();
+        {
+            std::lock_guard<std::mutex> lock(ttsQueueMutex);
+            for (std::size_t i = 0; i < tickets.size(); ++i) {
+                RecordCompletionLocked(tickets[i], frames, ok, nowMs, batches, ownedDrains);
+            }
+        }
+        if (!batches.empty() || !ownedDrains.empty()) {
+            DrainOrderedBatches(batches, ownedDrains);
+        }
+    }
+
     void EnqueueOpusFrames(const std::vector<std::vector<std::uint8_t> >& frames,
                            const std::vector<std::uint64_t>& listenerGuids,
-                           std::uint64_t spatialRouteId = 0) {
+                           std::uint64_t spatialRouteId = 0,
+                           bool checkEpoch = false,
+                           std::uint64_t expectedEpoch = 0) {
         if (frames.empty() || listenerGuids.empty()) return;
 
         const bool spatial = spatialRouteId != 0;
@@ -678,38 +976,47 @@ struct ServerAudioPipeline::Impl {
             ? static_cast<std::uint16_t>(RELAY_FLAG_SPATIAL_HINT)
             : static_cast<std::uint16_t>(RELAY_FLAG_NONE);
 
-        // Build framed payloads once per utterance; RELAY_FLAG_TTS_RESET is decided per listener
-        // under pacerMutex so back-to-back utterances append cleanly without wiping active audio.
+        // Build framed payloads once per utterance; RELAY_FLAG_TTS_RESET and inter-message
+        // silent gap frames are decided per listener under pacerMutex.
         std::vector<ListenerPacerEntry::QueuedFrame> prepared;
         prepared.reserve(frames.size());
         for (std::size_t i = 0; i < frames.size(); ++i) {
             const std::vector<std::uint8_t>& opus = frames[i];
             if (opus.empty() || opus.size() > maxOpusBytes) continue;
-            ListenerPacerEntry::QueuedFrame f;
-            if (spatial) {
-                f.opus.resize(kSpatialTtsRoutePrefixBytes + opus.size());
-                WriteLe64(f.opus.data(), spatialRouteId);
-                std::memcpy(f.opus.data() + kSpatialTtsRoutePrefixBytes,
-                            opus.data(), opus.size());
-            } else {
-                f.opus = opus;
-            }
-            f.flags = baseFlags;
-            prepared.push_back(std::move(f));
+            prepared.push_back(MakeFramedPacket(opus, spatialRouteId, baseFlags));
         }
         if (prepared.empty()) return;
 
-        const bool allowMulti = config.allowMultiVoice;
-        const std::size_t maxStreams = allowMulti
-            ? static_cast<std::size_t>(ClampU32(config.maxConcurrentVoices, 1u, 8u))
-            : 1u;
         const std::uint64_t now = SteadyMs();
         std::vector<std::string> debugLogs;
         {
             std::lock_guard<std::mutex> lock(pacerMutex);
+            const bool allowMulti = config.allowMultiVoice;
+            const std::size_t maxStreams = allowMulti
+                ? static_cast<std::size_t>(ClampU32(config.maxConcurrentVoices, 1u, 16u))
+                : 1u;
+            const std::uint32_t gapMs = ClampU32(config.sameSpeakerGapMs, 0u, 2000u);
+            const std::uint32_t maxQueueSec = ClampU32(config.maxPerSpeakerQueueSeconds, 15u, 300u);
+            const std::size_t maxPerSpeakerFrames =
+                static_cast<std::size_t>(maxQueueSec) * (1000u / kOpusFrameMs);
+            const bool hasSilentFrame = !silentOpusFrame.empty() && silentOpusFrame.size() <= maxOpusBytes;
+            ListenerPacerEntry::QueuedFrame silentPrepared;
+            if (hasSilentFrame) {
+                silentPrepared = MakeFramedPacket(silentOpusFrame, spatialRouteId, baseFlags);
+            }
+
             for (std::size_t g = 0; g < listenerGuids.size(); ++g) {
                 const std::uint64_t guid = listenerGuids[g];
                 if (guid == 0) continue;
+
+                if (checkEpoch) {
+                    std::unordered_map<std::uint64_t, std::uint64_t>::const_iterator epIt =
+                        pacerCancelEpochs.find(guid);
+                    const std::uint64_t currentEpoch = (epIt != pacerCancelEpochs.end()) ? epIt->second : 0u;
+                    if (expectedEpoch < currentEpoch) {
+                        continue;
+                    }
+                }
 
                 PacerStreamKey key;
                 key.listenerGuid = guid;
@@ -781,25 +1088,97 @@ struct ServerAudioPipeline::Impl {
                 if (entry.createdSequence == 0) {
                     entry.createdSequence = ++pacerSequence;
                 }
-                if (entry.queue.size() > 1500u) {
-                    if (config.debugLogging) {
+                if (entry.queue.size() >= maxPerSpeakerFrames) {
+                    ++pacerOverflowDropCount;
+                    if (pacerOverflowDropCount == 1u || (pacerOverflowDropCount % 50u) == 0u) {
                         debugLogs.push_back(
-                            "Pacer queue overflow (>1500 frames) clearing listener=" +
+                            "Pacer queue full (max=" + std::to_string(maxPerSpeakerFrames) +
+                            " frames); dropping incoming utterance listener=" +
                             std::to_string(static_cast<unsigned long long>(guid)) +
                             " route=" +
                             std::to_string(static_cast<unsigned long long>(spatialRouteId)) +
-                            " droppedFrames=" + std::to_string(entry.queue.size()));
+                            " dropEvents=" +
+                            std::to_string(static_cast<unsigned long long>(pacerOverflowDropCount)) +
+                            " droppedFrames=" + std::to_string(prepared.size()));
                     }
-                    entry.queue.clear(); // bound per-stream backlog to 30 s
+                    continue;
                 }
-                const bool resetFirst = entry.queue.empty() || (!allowMulti && hadOldEntries);
+
+                const bool wasEmpty = entry.queue.empty();
+                const bool preemptedOld = (!allowMulti && hadOldEntries);
+                bool hasRecentLastSent = false;
+                std::uint64_t elapsedSinceLastSent = 0;
+                std::unordered_map<PacerStreamKey, std::uint64_t,
+                                   PacerStreamKeyHash>::const_iterator lastIt = pacerLastSentMs.find(key);
+                if (lastIt != pacerLastSentMs.end() && now >= lastIt->second) {
+                    hasRecentLastSent = true;
+                    elapsedSinceLastSent = now - lastIt->second;
+                }
+
+                std::size_t gapFramesToInsert = 0;
+                if (gapMs > 0u && hasSilentFrame) {
+                    if (!wasEmpty) {
+                        gapFramesToInsert =
+                            (static_cast<std::size_t>(gapMs) + kOpusFrameMs - 1u) / kOpusFrameMs;
+                    } else if (!preemptedOld && hasRecentLastSent && elapsedSinceLastSent < gapMs) {
+                        const std::uint64_t remainingMs =
+                            static_cast<std::uint64_t>(gapMs) - elapsedSinceLastSent;
+                        gapFramesToInsert =
+                            static_cast<std::size_t>((remainingMs + kOpusFrameMs - 1u) / kOpusFrameMs);
+                    }
+                }
+
+                bool resetFirst = true;
+                if (preemptedOld) {
+                    resetFirst = true;
+                } else if (!wasEmpty) {
+                    resetFirst = false;
+                } else if (hasRecentLastSent && elapsedSinceLastSent < 450ULL) {
+                    // Suppress RELAY_FLAG_TTS_RESET so Message 1's jitter tail on AudioHost isn't clipped.
+                    resetFirst = false;
+                } else {
+                    resetFirst = true;
+                }
+
                 if (entry.nextSendMs < now) entry.nextSendMs = now;
-                for (std::size_t i = 0; i < prepared.size(); ++i) {
-                    ListenerPacerEntry::QueuedFrame f = prepared[i];
-                    if (i == 0 && resetFirst) {
+                std::size_t remainingCap = maxPerSpeakerFrames - entry.queue.size();
+                // Avoid filling the final slots purely with orphan silence when zero speech frames would fit.
+                const std::size_t actualGap =
+                    (gapFramesToInsert < remainingCap) ? gapFramesToInsert : 0u;
+                bool appliedReset = false;
+                for (std::size_t i = 0; i < actualGap; ++i) {
+                    ListenerPacerEntry::QueuedFrame f = silentPrepared;
+                    if (!appliedReset && resetFirst) {
                         f.flags = static_cast<std::uint16_t>(f.flags | RELAY_FLAG_TTS_RESET);
+                        appliedReset = true;
                     }
                     entry.queue.push_back(std::move(f));
+                }
+                remainingCap -= actualGap;
+
+                const std::size_t actualSpeech = std::min(prepared.size(), remainingCap);
+                for (std::size_t i = 0; i < actualSpeech; ++i) {
+                    ListenerPacerEntry::QueuedFrame f = prepared[i];
+                    if (!appliedReset && resetFirst) {
+                        f.flags = static_cast<std::uint16_t>(f.flags | RELAY_FLAG_TTS_RESET);
+                        appliedReset = true;
+                    }
+                    entry.queue.push_back(std::move(f));
+                }
+                if (actualSpeech < prepared.size()) {
+                    ++pacerOverflowDropCount;
+                    if (pacerOverflowDropCount == 1u || (pacerOverflowDropCount % 50u) == 0u) {
+                        debugLogs.push_back(
+                            "Pacer queue capped (max=" + std::to_string(maxPerSpeakerFrames) +
+                            " frames); truncated incoming utterance listener=" +
+                            std::to_string(static_cast<unsigned long long>(guid)) +
+                            " route=" +
+                            std::to_string(static_cast<unsigned long long>(spatialRouteId)) +
+                            " dropEvents=" +
+                            std::to_string(static_cast<unsigned long long>(pacerOverflowDropCount)) +
+                            " keptFrames=" + std::to_string(actualSpeech) +
+                            " droppedFrames=" + std::to_string(prepared.size() - actualSpeech));
+                    }
                 }
             }
         }
@@ -834,6 +1213,15 @@ struct ServerAudioPipeline::Impl {
         // twow-voice-tts supports --threads <1|2> (clamped to 2). When running a multi-voice
         // worker pool, keep each subprocess single-threaded to avoid CPU oversubscription.
         args.push_back(effectiveWorkers > 1u ? "1" : "2");
+        bool serverOpusCacheEnabled = false;
+        {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            serverOpusCacheEnabled = (config.maxTtsCacheEntries > 0 && config.maxTtsCacheBytes > 0);
+        }
+        if (serverOpusCacheEnabled) {
+            args.push_back("--cache-mb");
+            args.push_back("0");
+        }
         const bool ok = worker.Start(ResolveAbsolutePath(config.ttsWorkerPath), args);
         LogDebug(std::string("TTS worker[") + std::to_string(workerIndex) + "] launch " +
                  (ok ? "SUCCEEDED: " : "FAILED: ") +
@@ -894,39 +1282,61 @@ struct ServerAudioPipeline::Impl {
         if (workerIndex >= ttsWorkers.size() || !ttsWorkers[workerIndex]) return;
         IsolatedWorkerProcess& worker = *ttsWorkers[workerIndex];
         while (!stopRequested.load()) {
-            ServerTtsJobRequest req;
+            InternalTtsJob job;
+            float ttsSpeedSnapshot = 0.85f;
+            std::uint32_t ttsJobExpiryMsSnapshot = 30000u;
+            std::uint32_t opusBitrateBpsSnapshot = 28000u;
+            ServerAiBackendKind ttsBackendSnapshot = ServerAiBackendKind::Worker;
             {
                 std::unique_lock<std::mutex> lock(ttsQueueMutex);
                 ttsQueueCv.wait(lock, [this]() {
                     return stopRequested.load() || !ttsJobs.empty();
                 });
                 if (stopRequested.load()) break;
-                req = std::move(ttsJobs.front());
+                job = std::move(ttsJobs.front());
                 ttsJobs.pop_front();
+                ttsSpeedSnapshot = config.ttsSpeed;
+                ttsJobExpiryMsSnapshot = config.ttsJobExpiryMs;
+                opusBitrateBpsSnapshot = config.opusBitrateBps;
+                ttsBackendSnapshot = config.ttsBackend;
             }
+            const ServerTtsJobRequest& req = job.req;
 
             std::vector<std::vector<std::uint8_t> > cachedFrames;
             const std::string cKey = MakeCacheKey(req);
-            if (TryGetCache(cKey, cachedFrames)) {
-                EnqueueOpusFrames(cachedFrames, req.listenerGuids, req.spatialRouteId);
+            std::uint64_t cacheGenSnapshot = 0;
+            {
+                std::lock_guard<std::mutex> lock(cacheMutex);
+                cacheGenSnapshot = cacheGeneration;
+            }
+            if (TryGetCache(cKey, cachedFrames) && !cachedFrames.empty()) {
+                SharedFrames framesPtr(
+                    new std::vector<std::vector<std::uint8_t> >(std::move(cachedFrames)));
+                CompleteJobTickets(job.tickets, framesPtr, true);
                 continue;
             }
 
-            if (config.ttsBackend == ServerAiBackendKind::Cloud) {
+            if (ttsBackendSnapshot == ServerAiBackendKind::Cloud) {
+                // Cloud TTS delivers asynchronously via EnqueuePcm24kForListeners without streamSeq;
+                // release this slot immediately so subsequent queued jobs cannot stall.
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 if (cloudTtsFn) (void)cloudTtsFn(req);
                 continue;
             }
-            if (config.ttsBackend != ServerAiBackendKind::Worker) {
+            if (ttsBackendSnapshot != ServerAiBackendKind::Worker) {
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 continue;
             }
             if (!EnsureTtsWorkerStarted(workerIndex, effectiveWorkers)) {
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 continue;
             }
 
             worker::SpeakPayload speak;
             speak.version = worker::kWorkerPayloadVersion;
             speak.flags = req.cacheEligible ? worker::kSpeakFlagNonPiiCacheEligible : 0u;
-            speak.expiryMs = kDefaultUtteranceExpiryMs;
+            speak.speed = ttsSpeedSnapshot;
+            speak.expiryMs = ttsJobExpiryMsSnapshot;
             speak.lang = req.lang.empty() ? std::string("en") : req.lang;
             speak.sex = worker::kSpeakSexUnspecified;
             speak.voiceKey = req.voiceKey;
@@ -936,6 +1346,7 @@ struct ServerAudioPipeline::Impl {
                 LogDebug("TTS EncodeSpeakPayload failed msgId=" + req.msgId +
                          " voiceKey=" + req.voiceKey +
                          " textBytes=" + std::to_string(req.text.size()));
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 continue;
             }
             const std::uint32_t jobId = NextNonZeroJobIdAtomic(nextTtsJobId);
@@ -946,6 +1357,7 @@ struct ServerAudioPipeline::Impl {
                          "] WriteFrame failed jobId=" + std::to_string(jobId) +
                          "; stopping worker for restart.");
                 worker.Stop();
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 continue;
             }
 
@@ -986,32 +1398,42 @@ struct ServerAudioPipeline::Impl {
                     LogDebug("TTS worker Fatal jobId=" + std::to_string(jobId) + ": " + errMsg);
                 }
             }
+            if (stopRequested.load()) break;
             if (readFailed || (!gotEndOfJob && !stopRequested.load())) {
                 LogDebug("TTS worker[" + std::to_string(workerIndex) +
                          "] ReadFrame failed/EOF before EndOfJob jobId=" + std::to_string(jobId) +
                          "; stopping worker for restart.");
                 worker.Stop();
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
                 continue;
             }
 
-            if (!jobCompletedOk || pcmAll.empty()) continue;
+            if (!jobCompletedOk || pcmAll.empty()) {
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
+                continue;
+            }
             std::vector<std::vector<std::uint8_t> > opusFrames;
             const std::size_t maxOpusBytes = (req.spatialRouteId != 0 || req.cacheEligible)
                 ? (kMaxOpusPayloadBytes - kSpatialTtsRoutePrefixBytes)
                 : kMaxOpusPayloadBytes;
             if (EncodePcm24kToOpusFramesLimited(pcmAll.data(), pcmAll.size(),
-                                                config.opusBitrateBps, maxOpusBytes,
+                                                opusBitrateBpsSnapshot, maxOpusBytes,
                                                 opusFrames) &&
                 !opusFrames.empty()) {
                 if (req.cacheEligible) {
                     std::lock_guard<std::mutex> lock(cacheMutex);
-                    PutCacheLocked(cKey, opusFrames);
+                    if (cacheGeneration == cacheGenSnapshot) {
+                        PutCacheLocked(cKey, opusFrames);
+                    }
                 }
-                EnqueueOpusFrames(opusFrames, req.listenerGuids, req.spatialRouteId);
+                SharedFrames framesPtr(
+                    new std::vector<std::vector<std::uint8_t> >(std::move(opusFrames)));
+                CompleteJobTickets(job.tickets, framesPtr, true);
             } else {
                 LogDebug("TTS EncodePcm24kToOpusFramesLimited failed msgId=" + req.msgId +
                          " samples=" + std::to_string(pcmAll.size()) +
                          " maxOpusBytes=" + std::to_string(maxOpusBytes));
+                CompleteJobTickets(job.tickets, SharedFrames(), false);
             }
         }
         worker.Stop();
@@ -1250,11 +1672,7 @@ ServerAudioPipeline::~ServerAudioPipeline() {
 
 void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
     ServerOffloadConfig normalized = config;
-    if (normalized.maxUtteranceSec == 0) normalized.maxUtteranceSec = kMaxUtteranceSeconds;
-    if (normalized.maxUtteranceSec > kMaxUtteranceSeconds) normalized.maxUtteranceSec = kMaxUtteranceSeconds;
-    normalized.sttLanguage = SanitizeSttLanguageCode(normalized.sttLanguage);
-    if (normalized.sttLanguage.empty()) normalized.sttLanguage = "en";
-    normalized.sttSecondaryLanguage = SanitizeSttLanguageCode(normalized.sttSecondaryLanguage);
+    NormalizeOffloadConfig(normalized);
 
     const bool wasRunning = m_impl->running.load();
     const bool oldEffAuto =
@@ -1263,6 +1681,10 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
     const bool newEffAuto =
         normalized.sttAllowAutoDetect &&
         !IsEnglishOnlySttModelVariant(normalized.sttModelVariant);
+    const bool oldWorkerCacheDisabled =
+        (m_impl->config.maxTtsCacheEntries > 0 && m_impl->config.maxTtsCacheBytes > 0);
+    const bool newWorkerCacheDisabled =
+        (normalized.maxTtsCacheEntries > 0 && normalized.maxTtsCacheBytes > 0);
     const bool sttLaunchArgsChanged =
         m_impl->config.sttWorkerPath != normalized.sttWorkerPath ||
         m_impl->config.sttModelDir != normalized.sttModelDir ||
@@ -1278,13 +1700,26 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
         m_impl->config.ttsModelDir != normalized.ttsModelDir ||
         m_impl->config.ttsVoicesAddonRoot != normalized.ttsVoicesAddonRoot ||
         m_impl->config.allowMultiVoice != normalized.allowMultiVoice ||
-        m_impl->config.multiVoiceSynthWorkers != normalized.multiVoiceSynthWorkers;
+        m_impl->config.multiVoiceSynthWorkers != normalized.multiVoiceSynthWorkers ||
+        oldWorkerCacheDisabled != newWorkerCacheDisabled;
+    const bool opusBitrateChanged = m_impl->config.opusBitrateBps != normalized.opusBitrateBps;
     const bool ttsCacheInvalidated =
         m_impl->config.ttsModelDir != normalized.ttsModelDir ||
         m_impl->config.ttsVoicesAddonRoot != normalized.ttsVoicesAddonRoot ||
         m_impl->config.ttsWorkerPath != normalized.ttsWorkerPath ||
         m_impl->config.ttsBackend != normalized.ttsBackend ||
-        m_impl->config.opusBitrateBps != normalized.opusBitrateBps;
+        opusBitrateChanged ||
+        std::fabs(m_impl->config.ttsSpeed - normalized.ttsSpeed) > 0.001f;
+
+    bool needSilentRebuild = !wasRunning || workerTopologyChanged || opusBitrateChanged;
+    if (!needSilentRebuild) {
+        std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+        needSilentRebuild = m_impl->silentOpusFrame.empty();
+    }
+    std::vector<std::uint8_t> newSilentFrame;
+    if (needSilentRebuild) {
+        newSilentFrame = BuildSilentOpusFrame(normalized.opusBitrateBps);
+    }
 
     if (wasRunning && workerTopologyChanged) {
         Stop();
@@ -1298,20 +1733,38 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
             m_impl->config.sttSecondaryLanguage = normalized.sttSecondaryLanguage;
             m_impl->config.sttAllowAutoDetect = normalized.sttAllowAutoDetect;
         }
-        m_impl->config.opusBitrateBps = normalized.opusBitrateBps;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+            m_impl->config.opusBitrateBps = normalized.opusBitrateBps;
+            m_impl->config.maxTtsQueue = normalized.maxTtsQueue;
+            m_impl->config.ttsSpeed = normalized.ttsSpeed;
+            m_impl->config.ttsJobExpiryMs = normalized.ttsJobExpiryMs;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_impl->cacheMutex);
+            m_impl->config.maxTtsCacheEntries = normalized.maxTtsCacheEntries;
+            m_impl->config.maxTtsCacheBytes = normalized.maxTtsCacheBytes;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+            m_impl->config.sameSpeakerGapMs = normalized.sameSpeakerGapMs;
+            m_impl->config.maxPerSpeakerQueueSeconds = normalized.maxPerSpeakerQueueSeconds;
+            m_impl->config.maxConcurrentVoices = normalized.maxConcurrentVoices;
+        }
         m_impl->config.maxUtteranceSec = normalized.maxUtteranceSec;
-        m_impl->config.maxTtsQueue = normalized.maxTtsQueue;
         m_impl->config.maxSttQueue = normalized.maxSttQueue;
-        m_impl->config.maxTtsCacheEntries = normalized.maxTtsCacheEntries;
-        m_impl->config.maxTtsCacheBytes = normalized.maxTtsCacheBytes;
         m_impl->config.debugLogging = normalized.debugLogging;
-        m_impl->config.maxConcurrentVoices = normalized.maxConcurrentVoices;
+    }
+    if (needSilentRebuild) {
+        std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+        m_impl->silentOpusFrame = std::move(newSilentFrame);
     }
     if (ttsCacheInvalidated) {
         std::lock_guard<std::mutex> lock(m_impl->cacheMutex);
         m_impl->cacheLru.clear();
         m_impl->cacheMap.clear();
         m_impl->cacheBytes = 0;
+        ++m_impl->cacheGeneration;
     }
     if (wasRunning && workerTopologyChanged && normalized.enabled) {
         Start();
@@ -1321,6 +1774,16 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
 bool ServerAudioPipeline::Start() {
     if (m_impl->running.load()) return true;
     if (!m_impl->config.enabled) return false;
+    {
+        std::uint32_t bitrateSnapshot = 28000u;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+            bitrateSnapshot = m_impl->config.opusBitrateBps;
+        }
+        std::vector<std::uint8_t> silentFrame = BuildSilentOpusFrame(bitrateSnapshot);
+        std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+        m_impl->silentOpusFrame = std::move(silentFrame);
+    }
     m_impl->stopRequested.store(false);
     m_impl->running.store(true);
     try {
@@ -1365,13 +1828,17 @@ void ServerAudioPipeline::Stop() {
     {
         std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
         m_impl->ttsJobs.clear();
+        m_impl->streamOrderStates.clear();
+        m_impl->playerOrderEpochs.clear();
     }
     {
         std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
         m_impl->pacers.clear();
         m_impl->pacerLastSentMs.clear();
+        m_impl->pacerCancelEpochs.clear();
         m_impl->lastSentSweepMs = 0;
         m_impl->nonResetSendDropCount = 0;
+        m_impl->pacerOverflowDropCount = 0;
     }
     {
         std::lock_guard<std::mutex> lock(m_impl->sttCaptureMutex);
@@ -1407,29 +1874,75 @@ bool ServerAudioPipeline::SubmitTtsLine(const ServerTtsJobRequest& request) {
         request.text.empty() || request.listenerGuids.empty()) {
         return false;
     }
-    std::vector<std::vector<std::uint8_t> > cached;
-    if (m_impl->TryGetCache(MakeCacheKey(request), cached)) {
-        m_impl->EnqueueOpusFrames(cached, request.listenerGuids, request.spatialRouteId);
+    const std::vector<std::uint64_t> uniqueListeners = DeduplicateNonZeroGuids(request.listenerGuids);
+    if (uniqueListeners.empty()) {
+        return false;
+    }
+
+    Impl::SharedFrames cachedFramesPtr;
+    {
+        std::vector<std::vector<std::uint8_t> > cached;
+        if (m_impl->TryGetCache(MakeCacheKey(request), cached) && !cached.empty()) {
+            cachedFramesPtr.reset(new std::vector<std::vector<std::uint8_t> >(std::move(cached)));
+        }
+    }
+
+    const std::uint64_t nowMs = SteadyMs();
+    if (cachedFramesPtr) {
+        std::vector<Impl::ReadyBatch> batches;
+        std::vector<Impl::OwnedDrain> ownedDrains;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+            for (std::size_t i = 0; i < uniqueListeners.size(); ++i) {
+                const Impl::StreamTicket ticket =
+                    m_impl->AssignStreamTicketLocked(uniqueListeners[i], request.spatialRouteId);
+                m_impl->RecordCompletionLocked(
+                    ticket, cachedFramesPtr, true, nowMs, batches, ownedDrains);
+            }
+        }
+        if (!batches.empty() || !ownedDrains.empty()) {
+            m_impl->DrainOrderedBatches(batches, ownedDrains);
+        }
         return true;
     }
+
     bool droppedOldest = false;
     std::string droppedMsgId;
     std::size_t maxQueueSnapshot = 0;
+    std::vector<Impl::ReadyBatch> dropBatches;
+    std::vector<Impl::OwnedDrain> dropOwnedDrains;
     {
         std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
         maxQueueSnapshot = m_impl->config.maxTtsQueue;
         if (m_impl->ttsJobs.size() >= m_impl->config.maxTtsQueue) {
-            droppedMsgId = m_impl->ttsJobs.front().msgId;
+            Impl::InternalTtsJob dropped = std::move(m_impl->ttsJobs.front());
             m_impl->ttsJobs.pop_front();
+            droppedMsgId = dropped.req.msgId;
             droppedOldest = true;
+            for (std::size_t i = 0; i < dropped.tickets.size(); ++i) {
+                m_impl->RecordCompletionLocked(
+                    dropped.tickets[i], Impl::SharedFrames(), false, nowMs,
+                    dropBatches, dropOwnedDrains);
+            }
         }
-        m_impl->ttsJobs.push_back(request);
+        Impl::InternalTtsJob job;
+        job.req = request;
+        job.req.listenerGuids = uniqueListeners;
+        job.tickets.reserve(uniqueListeners.size());
+        for (std::size_t i = 0; i < uniqueListeners.size(); ++i) {
+            job.tickets.push_back(
+                m_impl->AssignStreamTicketLocked(uniqueListeners[i], request.spatialRouteId));
+        }
+        m_impl->ttsJobs.push_back(std::move(job));
     }
     if (droppedOldest) {
         m_impl->LogDebug("TTS job queue full (max=" + std::to_string(maxQueueSnapshot) +
                          "); dropped oldest job msgId=" + droppedMsgId);
     }
     m_impl->ttsQueueCv.notify_one();
+    if (!dropBatches.empty() || !dropOwnedDrains.empty()) {
+        m_impl->DrainOrderedBatches(dropBatches, dropOwnedDrains);
+    }
     return true;
 }
 
@@ -1443,11 +1956,16 @@ bool ServerAudioPipeline::EnqueuePcm24kForListeners(const std::string& cacheKey,
         listenerGuids.empty()) {
         return false;
     }
+    std::uint32_t opusBitrateBpsSnapshot = 28000u;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+        opusBitrateBpsSnapshot = m_impl->config.opusBitrateBps;
+    }
     std::vector<std::vector<std::uint8_t> > opusFrames;
     const std::size_t maxOpusBytes = (spatialRouteId != 0 || cacheEligible)
         ? (kMaxOpusPayloadBytes - kSpatialTtsRoutePrefixBytes)
         : kMaxOpusPayloadBytes;
-    if (!EncodePcm24kToOpusFramesLimited(pcm24k, sampleCount, m_impl->config.opusBitrateBps,
+    if (!EncodePcm24kToOpusFramesLimited(pcm24k, sampleCount, opusBitrateBpsSnapshot,
                                          maxOpusBytes, opusFrames) ||
         opusFrames.empty()) {
         m_impl->LogDebug("EnqueuePcm24kForListeners: EncodePcm24kToOpusFramesLimited failed samples=" +
@@ -1503,8 +2021,48 @@ void ServerAudioPipeline::OnClientSttOpus(std::uint64_t playerGuid,
 
 void ServerAudioPipeline::CancelForPlayer(std::uint64_t playerGuid) {
     if (playerGuid == 0) return;
+    std::uint64_t newEpoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+        newEpoch = ++m_impl->playerOrderEpochs[playerGuid];
+        for (std::unordered_map<PacerStreamKey, Impl::StreamOrderState,
+                                PacerStreamKeyHash>::iterator it = m_impl->streamOrderStates.begin();
+             it != m_impl->streamOrderStates.end();) {
+            if (it->first.listenerGuid == playerGuid) {
+                it = m_impl->streamOrderStates.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        std::deque<Impl::InternalTtsJob> keptJobs;
+        for (std::deque<Impl::InternalTtsJob>::iterator it = m_impl->ttsJobs.begin();
+             it != m_impl->ttsJobs.end(); ++it) {
+            std::vector<std::uint64_t> keptListeners;
+            keptListeners.reserve(it->req.listenerGuids.size());
+            for (std::size_t i = 0; i < it->req.listenerGuids.size(); ++i) {
+                if (it->req.listenerGuids[i] != playerGuid) {
+                    keptListeners.push_back(it->req.listenerGuids[i]);
+                }
+            }
+            std::vector<Impl::StreamTicket> keptTickets;
+            keptTickets.reserve(it->tickets.size());
+            for (std::size_t i = 0; i < it->tickets.size(); ++i) {
+                if (it->tickets[i].key.listenerGuid != playerGuid) {
+                    keptTickets.push_back(it->tickets[i]);
+                }
+            }
+            if (!keptTickets.empty()) {
+                it->req.listenerGuids.swap(keptListeners);
+                it->tickets.swap(keptTickets);
+                keptJobs.push_back(std::move(*it));
+            }
+        }
+        m_impl->ttsJobs.swap(keptJobs);
+    }
     {
         std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+        std::uint64_t& pacerEpoch = m_impl->pacerCancelEpochs[playerGuid];
+        if (newEpoch > pacerEpoch) pacerEpoch = newEpoch;
         for (std::unordered_map<PacerStreamKey, Impl::ListenerPacerEntry,
                                 PacerStreamKeyHash>::iterator it = m_impl->pacers.begin();
              it != m_impl->pacers.end();) {

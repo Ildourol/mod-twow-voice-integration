@@ -1,0 +1,23 @@
+﻿# Build & local outputs
+build/
+out/
+dist/
+*.obj
+*.o
+*.lib
+*.a
+*.dll
+*.exe
+*.pdb
+*.log
+*.tmp
+*.bak
+# Secrets & local configs
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.conf
+!*.conf.dist

@@ -1,0 +1,315 @@
+[worldserver]
+
+###################################################################################################
+# mod-twow-voice-integration configuration
+# Phase 02 Worker 02 - Turtle WoW 1.18.1 (build 7272) Integrated Voice System
+#
+# Safe defaults:
+#   * Preset = hybrid (local STT/TTS; existing Azeroth Voices LLM text engine untouched)
+#   * CloudFallbackEnabled = 0 (forced false server-side; no silent paid fallback)
+#   * DailySpendCapUsd = 0.0 (FAIL CLOSED: zero cloud audio spend until a positive cap is set)
+#   * AudioApiKey = env:TWOW_VOICE_OPENAI_AUDIO_API_KEY (server environment only; literal keys
+#     are rejected and never echoed to logs)
+#   * SttModel / TtsModel empty by default (fail closed with ModelMissing until an operator sets
+#     model identifiers verified against official OpenAI Audio documentation)
+#   * Verified rates SttRatePerMinuteUsd / TtsRatePer1kCharsUsd are 0.0 by default (fail closed;
+#     do not guess prices)
+#   * VoiceCommandModeEnabled = 1 (explicit .vcmd closed-intent command plane only; zero GM/SQL/
+#     shell intents; ambient conversation never reaches the command router)
+#
+# OpenAI Audio endpoint contract (subject to official documentation verification before enabling):
+#   POST /v1/audio/transcriptions : multipart/form-data, configurable model
+#   POST /v1/audio/speech         : application/json, configurable model, input <= 4096 bytes,
+#                                   response_format in {opus,pcm,wav,mp3}
+###################################################################################################
+
+# --------------------------------------------
+# 1. MODULE ENABLE / ADDON METADATA TAP
+# --------------------------------------------
+
+# TwowVoiceIntegration.Enable
+#     Master switch for the module (packet tap, .vcmd intake, addon push, cloud adapter submit).
+#     Default: 1
+TwowVoiceIntegration.Enable = 1
+
+# TwowVoiceIntegration.AddonTapEnabled
+#     Observe-only SMSG_MESSAGECHAT tap. SERVERHOOK_CAN_PACKET_SEND always returns true.
+#     LANG_ADDON frames are skipped without parsing.
+#     Default: 1
+TwowVoiceIntegration.AddonTapEnabled = 1
+
+# TwowVoiceIntegration.SinkEnabled
+#     Optional direct Azeroth Voices observer sink entry point (approval-gated AV patch).
+#     Use either the sink or the packet tap per deployment, not both.
+#     Default: 1
+TwowVoiceIntegration.SinkEnabled = 1
+
+# TwowVoiceIntegration.WorldChannelName
+#     Channel name mapped to SpeechScope::World metadata (other channels are ignored).
+#     Default: World
+TwowVoiceIntegration.WorldChannelName = World
+
+# TwowVoiceIntegration.MaxPendingPerRecipient / MaxPendingTotal / MaxFramesPerFlush
+#     Bounded TWV addon push queue and per-world-tick frame budget (SendAddonMessage <= 255 B).
+TwowVoiceIntegration.MaxPendingPerRecipient = 64
+TwowVoiceIntegration.MaxPendingTotal = 512
+TwowVoiceIntegration.MaxFramesPerFlush = 64
+
+# TwowVoiceIntegration.DedupeCapacity / DedupeTtlMs / PushTtlMs
+#     Short-TTL bounded LRU dedupe for repeated recipient chat taps and pending push expiry.
+TwowVoiceIntegration.DedupeCapacity = 1024
+TwowVoiceIntegration.DedupeTtlMs = 5000
+TwowVoiceIntegration.PushTtlMs = 5000
+
+# --------------------------------------------
+# 2. VOICE PRESET / CLOUD AUDIO POLICY
+# --------------------------------------------
+
+# TwowVoiceIntegration.Preset
+#     hybrid | cloud | custom
+#     hybrid: local audio only (cloud audio denied); existing Azeroth Voices text LLM still runs.
+#     cloud : explicit operator policy allows server-side cloud audio (still gated below).
+#     custom: independent selection; cloud audio requires CustomCloudAudioEnabled = 1.
+#     Default: hybrid
+TwowVoiceIntegration.Preset = hybrid
+
+# TwowVoiceIntegration.ProximityEnabled
+#     Policy flag bit 0x04 emitted in V1|CAPS (proximity voice enabled).
+#     Default: 1
+TwowVoiceIntegration.ProximityEnabled = 1
+
+# TwowVoiceIntegration.WorldChatAudioEnabled
+#     Enables World-channel chat audio AND emits policy flag bit 0x08 in V1|CAPS.
+#     DEFAULT OFF: while 0, the server drops all SpeechScope::World lines in the packet tap and
+#     sink (no V1|LINE is queued) and clears the policy bit.
+#     Default: 0
+TwowVoiceIntegration.WorldChatAudioEnabled = 0
+
+# TwowVoiceIntegration.SttAutoAllChannels
+#     Controls how the addon's `auto` STT mode routes active chat channels AND emits extended
+#     policy flag bit 0x2000 (8192) in V1|CAPS / V1|POLICY.
+#     0 (default): Only SAY and PARTY are allowed. If the active chat is not SAY or PARTY
+#                  (including RAID, GUILD, WHISPER, CHANNEL, YELL, etc.), routes to PARTY
+#                  when in a party/raid, otherwise SAY (never RAID).
+#     1          : Mirrors the active chat channel even if World/Channel, Guild, Officer,
+#                  Raid, Raid Warning, Battleground, Yell, Emote, or Whisper (falls back to
+#                  PARTY/SAY if the target is unavailable).
+#     Default: 0
+TwowVoiceIntegration.SttAutoAllChannels = 0
+
+# TwowVoiceIntegration.AllowBotVoice
+#     Master server policy switch for bot/NPC voice modes (Option 2 `both` and Option 3 `bots`).
+#     Emits extended policy flag bit 0x4000 in V1|CAPS / V1|POLICY when enabled with STT offload.
+#     1: clients may choose `both` or `bots`; 0: locks clients to Option 1 (`players` only).
+#     Default: 1
+TwowVoiceIntegration.AllowBotVoice = 1
+
+# TwowVoiceIntegration.BotsHearRadius
+#     Hearing radius in yards forwarded with direct bot STT transcripts to Azeroth Voices
+#     (Option 2 `both`). Clamped to 1.0..40.0.
+#     Default: 40
+TwowVoiceIntegration.BotsHearRadius = 40
+
+# TwowVoiceIntegration.CatalogVersion
+#     Safe token 1..32 chars echoed in V1|CAPS (catalogVersion field).
+#     Default: v1
+TwowVoiceIntegration.CatalogVersion = v1
+
+# TwowVoiceIntegration.CloudFallbackEnabled
+#     Forced 0 server-side even if set to 1 (no silent paid fallback on local failure).
+#     Default: 0
+TwowVoiceIntegration.CloudFallbackEnabled = 0
+
+# TwowVoiceIntegration.CustomCloudAudioEnabled
+#     Only relevant when Preset = custom. Explicit opt-in to cloud audio selection.
+#     Default: 0
+TwowVoiceIntegration.CustomCloudAudioEnabled = 0
+
+# TwowVoiceIntegration.CloudAudioOptInRequired
+#     Per-account persisted opt-in with disclosure version is required before any cloud audio egress.
+#     Consent is stored server-side in twow_voice_account_prefs (cloud_audio_opt_in,
+#     disclosure_version, opted_in_at) via V1|CONSENT; caller-asserted request.accountOptIn is
+#     never trusted (SubmitCloudAudioJob rebinds it from the authenticated account record).
+#     Default: 1
+TwowVoiceIntegration.CloudAudioOptInRequired = 1
+
+# TwowVoiceIntegration.DisclosureVersion
+#     Disclosure version that must match the account's recorded opt-in version.
+#     Default: 1
+TwowVoiceIntegration.DisclosureVersion = 1
+
+# TwowVoiceIntegration.DailySpendCapUsd
+#     Realm/process daily USD cap (UTC day boundary). 0.0, negative, missing or non-finite FAILS
+#     CLOSED and blocks ALL cloud audio provider calls. Never means "unlimited".
+#     Default: 0.0
+TwowVoiceIntegration.DailySpendCapUsd = 0.0
+
+# TwowVoiceIntegration.AudioApiKey
+#     MUST be `env:<ENV_VAR_NAME>` resolved server-side at call time. Literal keys are rejected.
+#     Never put a real key in this file, logs, client packages or addon frames.
+#     Default: env:TWOW_VOICE_OPENAI_AUDIO_API_KEY
+TwowVoiceIntegration.AudioApiKey = env:TWOW_VOICE_OPENAI_AUDIO_API_KEY
+
+# TwowVoiceIntegration.SttEndpoint / TtsEndpoint
+#     HTTPS endpoints (plain HTTP and embedded userinfo are rejected).
+TwowVoiceIntegration.SttEndpoint = https://api.openai.com/v1/audio/transcriptions
+TwowVoiceIntegration.TtsEndpoint = https://api.openai.com/v1/audio/speech
+
+# TwowVoiceIntegration.SttModel / TtsModel / TtsVoice / TtsResponseFormat
+#     Configurable identifiers. Empty model/voice fails closed (ModelMissing) until verified
+#     official model names are supplied. response_format: opus | pcm | wav | mp3.
+#     Default: empty / empty / empty / opus
+TwowVoiceIntegration.SttModel =
+TwowVoiceIntegration.TtsModel =
+TwowVoiceIntegration.TtsVoice =
+TwowVoiceIntegration.TtsResponseFormat = opus
+
+# TwowVoiceIntegration.SttRatePerMinuteUsd / TtsRatePer1kCharsUsd
+#     Date-stamped verified official pricing supplied by the operator. 0.0 fails closed.
+TwowVoiceIntegration.SttRatePerMinuteUsd = 0.0
+TwowVoiceIntegration.TtsRatePer1kCharsUsd = 0.0
+
+# TwowVoiceIntegration.MaxConcurrentRequestsPerPlayer / MaxRetries / QueueCap
+TwowVoiceIntegration.MaxConcurrentRequestsPerPlayer = 2
+TwowVoiceIntegration.MaxRetries = 2
+TwowVoiceIntegration.QueueCap = 128
+
+# TwowVoiceIntegration.MaxUtteranceSeconds (hard max 60) / MaxTtsCharsPerLine (<= 4096)
+TwowVoiceIntegration.MaxUtteranceSeconds = 20
+TwowVoiceIntegration.MaxTtsCharsPerLine = 1000
+
+# TwowVoiceIntegration.MaxSttAudioBytes / MaxTtsAudioBytes
+TwowVoiceIntegration.MaxSttAudioBytes = 4194304
+TwowVoiceIntegration.MaxTtsAudioBytes = 2097152
+
+# TwowVoiceIntegration.RequestTimeoutMs / RetryBaseMs / RetryMaxBackoffMs / MaxRetryAfterMs
+TwowVoiceIntegration.RequestTimeoutMs = 30000
+TwowVoiceIntegration.RetryBaseMs = 250
+TwowVoiceIntegration.RetryMaxBackoffMs = 2000
+TwowVoiceIntegration.MaxRetryAfterMs = 5000
+
+# TwowVoiceIntegration.WorkerThreads
+#     Dedicated cloud audio worker pool size (never joined on world-thread config reload).
+TwowVoiceIntegration.WorkerThreads = 2
+
+# --------------------------------------------
+# 3. EXPLICIT VOICE COMMAND MODE (.vcmd closed allowlist)
+# --------------------------------------------
+
+# TwowVoiceIntegration.VoiceCommandModeEnabled
+#     Explicit `.vcmd <follow|stay|attack|stop|flee|come|status>` intake -> strict closed
+#     VoiceIntent allowlist -> server-resolved target -> world-thread ChatHandler::ParseCommands
+#     (".bot <canonical>"). No GM/admin, SQL, shell, economy or arbitrary command path.
+#     Decisions emit V1|CMD_ACK over the TWV addon channel.
+#     Default: 1
+TwowVoiceIntegration.VoiceCommandModeEnabled = 1
+
+# TwowVoiceIntegration.AllowCommandsInCombat
+#     Combat-state policy for explicit voice commands (default 0 = fail closed):
+#     when 0 and the requester or target bot is in combat, only `stop` and `flee` are accepted;
+#     `follow`, `stay`, `come`, `attack` and `status` are refused with reason
+#     `not_in_combat_policy`. Set to 1 only to allow all allowlisted intents during combat.
+#     Default: 0
+TwowVoiceIntegration.AllowCommandsInCombat = 0
+
+# TwowVoiceIntegration.CommandCooldownMs
+#     Per-requester `.vcmd` cooldown in milliseconds (0 disables throttling).
+#     Bursts inside the cooldown window are refused with reason/ack status `cooldown`.
+#     Default: 1000
+TwowVoiceIntegration.CommandCooldownMs = 1000
+
+# --------------------------------------------
+# 4. SERVER-SIDE AUDIO OFFLOAD (OPTION 2: SINGLE-DLL CLIENT, ZERO CLIENT .EXE)
+# --------------------------------------------
+
+# TwowVoiceIntegration.ServerOffload.Enabled
+#     Enables server-side TTS/STT Opus offload over the encrypted UDP relay so clients need
+#     only twow-voice-bridge.dll + TwowVoice addon (zero .exe helpers or models on PC/Mac).
+#     Requires ProximityVoice.EmbeddedRelay = 1 and TicketBindPort != 0 on proximity module.
+#     Default: 1
+TwowVoiceIntegration.ServerOffload.Enabled = 1
+
+# TwowVoiceIntegration.ServerOffload.TtsBackend / SttBackend
+#     worker | cloud | off
+#     worker: launches isolated server-side twow-voice-tts (GPL-3.0) / twow-voice-stt (MIT)
+#             subprocesses ($0 API cost).
+#     cloud : delegates to OpenAI CloudAudioAdapter (opt-in + positive spend cap required).
+#     off   : disables server-side TTS or STT audio streaming.
+TwowVoiceIntegration.ServerOffload.TtsBackend = worker
+TwowVoiceIntegration.ServerOffload.SttBackend = worker
+
+# Server-side worker binary & model/voice pack paths (Windows or Linux paths).
+TwowVoiceIntegration.ServerOffload.TtsWorkerPath = twow-voice-tts.exe
+TwowVoiceIntegration.ServerOffload.TtsModelDir = voice_models/tts
+TwowVoiceIntegration.ServerOffload.TtsVoicesAddonRoot = voice_models
+TwowVoiceIntegration.ServerOffload.SttWorkerPath = twow-voice-stt.exe
+TwowVoiceIntegration.ServerOffload.SttModelDir = voice_models/stt
+TwowVoiceIntegration.ServerOffload.SttLanguage = en
+
+# Secondary language for per-player `pair` STT mode ("<primary>,<secondary>", max 8 lowercase
+# ASCII letters/hyphen; empty disables pair mode and clamps to `primary`).
+# Default: el
+TwowVoiceIntegration.ServerOffload.SttSecondaryLanguage = el
+
+# Allow per-player `pair` and `auto` Whisper language detection (passes --allow-auto-detect to
+# twow-voice-stt.exe). Automatically disabled when SttModelVariant ends with `.en`.
+# Default: 1
+TwowVoiceIntegration.ServerOffload.SttAllowAutoDetect = 1
+
+# Whisper GGML model variant passed as --model-variant <val> to twow-voice-stt.exe when non-empty
+# (base-q8_0, base, tiny, tiny-q8_0, tiny.en, small, small-q8_0, small.en).
+# Default: base-q8_0
+TwowVoiceIntegration.ServerOffload.SttModelVariant = base-q8_0
+
+# Target Opus bitrate for server-generated 48 kHz/20 ms TTS frames (16000..48000 bps).
+TwowVoiceIntegration.ServerOffload.OpusBitrateBps = 28000
+
+# Multi-voice server TTS:
+#   AllowMultiVoice        : allow multiple concurrent per-listener TTS voices (default 1 = ON)
+#   MaxConcurrentVoices    : max active per-listener TTS streams, clamped 1..8 (default 4)
+#   MultiVoiceSynthWorkers : isolated TTS worker subprocesses, clamped 1..4 (default 2)
+TwowVoiceIntegration.ServerOffload.AllowMultiVoice = 1
+TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices = 4
+TwowVoiceIntegration.ServerOffload.MultiVoiceSynthWorkers = 2
+
+# --------------------------------------------
+# 5. SPATIAL TTS (3D DISTANCE LOUDNESS & STEREO PAN)
+# --------------------------------------------
+
+# TwowVoiceIntegration.SpatialAudioEnabled
+#     Enables server-authoritative V1|SPATIAL / V1|SPATIAL_DROP updates and synthetic spatial
+#     route ids for bot/NPC TTS sent to clients advertising CAP_SPATIAL_TTS (0x80).
+#     Default: 1
+TwowVoiceIntegration.SpatialAudioEnabled = 1
+
+# TwowVoiceIntegration.SpatialStereoPan
+#     Enables relative-bearing stereo panning; 0 keeps center pan with distance attenuation only.
+#     Default: 1
+TwowVoiceIntegration.SpatialStereoPan = 1
+
+# TwowVoiceIntegration.SpatialMinRangeYards / SpatialMaxRangeYards
+#     Spatial distance curve bounds in yards. MaxRangeYards is clamped 8..100.
+#     Default: 8 / 40
+TwowVoiceIntegration.SpatialMinRangeYards = 8
+TwowVoiceIntegration.SpatialMaxRangeYards = 40
+
+# TwowVoiceIntegration.SpatialYellMaxRangeYards
+#     Yell/NPC-yell hearing range mapped onto the min..max spatial distance curve.
+#     Clamped 40..200. Default: 90
+TwowVoiceIntegration.SpatialYellMaxRangeYards = 90
+
+# TwowVoiceIntegration.SpatialUpdateMs
+#     World-thread spatial recompute/keepalive interval in milliseconds, clamped 100..2000.
+#     Default: 250
+TwowVoiceIntegration.SpatialUpdateMs = 250
+
+# TwowVoiceIntegration.SpatialIncludeParty
+#     Also spatialize Party-scope bot/NPC TTS (Say/Yell/NpcSay/NpcYell are always included).
+#     Default: 0
+TwowVoiceIntegration.SpatialIncludeParty = 0
+
+# TwowVoiceIntegration.SpeakingIndicatorsEnabled
+#     Enables V1|TALKER (3D spatial route metadata) and V1|SPEAKING (2D non-spatial TTS fallback)
+#     speaking indicator frames for bots/NPCs on clients advertising CAP_SPEAKING_IND (0x100).
+#     Default: 1
+TwowVoiceIntegration.SpeakingIndicatorsEnabled = 1

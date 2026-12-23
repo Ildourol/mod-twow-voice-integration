@@ -85,6 +85,13 @@ TwowVoiceIntegration.ProximityEnabled = 1
 #     Default: 0
 TwowVoiceIntegration.WorldChatAudioEnabled = 0
 
+# TwowVoiceIntegration.PartyVoiceEnabled
+#     Server master switch / default for Party-scope bot/NPC TTS audio.
+#     When 0, party voice TTS is hard-disabled for all players (party chat text always remains
+#     visible). When 1, players default to ON and can toggle on/off live via V1|PARTY_VOICE.
+#     Default: 1
+TwowVoiceIntegration.PartyVoiceEnabled = 1
+
 # TwowVoiceIntegration.SttAutoAllChannels
 #     Controls how the addon's `auto` STT mode routes active chat channels AND emits extended
 #     policy flag bit 0x2000 (8192) in V1|CAPS / V1|POLICY.

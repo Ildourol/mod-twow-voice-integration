@@ -884,6 +884,7 @@ private:
     bool SendCapsToPlayer(Player* player);
     bool SendVoicePrefsAckToPlayer(Player* player);
     bool SendSttLangAckToPlayer(Player* player);
+    bool SendPartyVoiceAckToPlayer(Player* player);
     bool SendCancelToPlayer(Player* player, const std::string& reason);
     bool HandleClientControlFrame(Player* player, const std::string& frame);
     void EmitCloudTextFallbackNotice(std::uint64_t requesterGuid, const std::string& detail);
@@ -893,6 +894,7 @@ private:
     void FlushPendingSpeakerProfileSaves(std::size_t maxItems);
     void RefreshOnlinePlayersPolicy(bool sendCaps, bool sendOverrideCancel);
     std::uint32_t ComputePolicyFlagsLocked(bool accountOptIn) const;
+    bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
                                                            VoiceMode requested,
                                                            bool hideBotChat,
@@ -943,6 +945,7 @@ private:
     VoicePreset m_policyPreset = VoicePreset::Hybrid;
     bool m_cloudOptInRequired = true;
     bool m_worldChatAudioEnabled = false;
+    bool m_partyVoiceEnabled = true;
     bool m_sttAutoAllChannels = false;
     bool m_allowBotVoice = true;
     float m_botsHearRadius = 40.0f;
@@ -955,6 +958,7 @@ private:
     std::unordered_map<std::uint64_t, PlayerVoiceModeState> m_playerVoiceModes;
     std::unordered_map<std::uint64_t, PlayerVoicePrefs> m_playerVoicePrefs;
     std::unordered_map<std::uint64_t, std::uint8_t> m_playerSttLangModes;
+    std::unordered_map<std::uint64_t, bool> m_playerPartyVoiceEnabled;
     std::unordered_map<std::string, PendingSoundOnlyTransaction> m_pendingSoundOnly;
     std::uint64_t m_nextSoundOnlyMsgSeq = 0;
 

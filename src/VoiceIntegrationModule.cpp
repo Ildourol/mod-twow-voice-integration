@@ -54,6 +54,7 @@ struct ModuleRuntimeConfig {
     bool serverOverridesClient = true;
     bool proximityEnabled = true;
     bool worldChatAudioEnabled = false;
+    bool partyVoiceEnabled = true;
     bool sttAutoAllChannels = false;
     bool allowBotVoice = true;
     float botsHearRadius = 40.0f;
@@ -125,6 +126,7 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.serverOverridesClient = true; // server policy is always authoritative
     cfg.proximityEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.ProximityEnabled", true);
     cfg.worldChatAudioEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WorldChatAudioEnabled", false);
+    cfg.partyVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.PartyVoiceEnabled", true);
     cfg.sttAutoAllChannels = sConfig.GetBoolDefault("TwowVoiceIntegration.SttAutoAllChannels", false);
     cfg.allowBotVoice = sConfig.GetBoolDefault("TwowVoiceIntegration.AllowBotVoice", true);
     cfg.botsHearRadius = ClampBotsHearRadius(
@@ -821,6 +823,7 @@ VoiceIntegrationModule::~VoiceIntegrationModule() {
         m_playerVoiceModes.clear();
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
+        m_playerPartyVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -979,6 +982,14 @@ void VoiceIntegrationModule::RecomputeAndPublishAllVoiceModes() {
     }
 }
 
+bool VoiceIntegrationModule::IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const {
+    if (!m_partyVoiceEnabled) return false;
+    std::unordered_map<std::uint64_t, bool>::const_iterator it =
+        m_playerPartyVoiceEnabled.find(listenerGuid);
+    if (it != m_playerPartyVoiceEnabled.end()) return it->second;
+    return true;
+}
+
 bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientEvent& evt) {
     // hideBotChat / sound-only replies apply ONLY to spoken proximity-voice transcripts.
     // Normal typed chat replies must always remain visible in chat.
@@ -986,6 +997,12 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     if (evt.intendedRecipientGuid == 0 || evt.text.empty()) return false;
     if (evt.scope > static_cast<std::uint8_t>(SpeechScope::World)) return false;
     const SpeechScope scope = static_cast<SpeechScope>(evt.scope);
+    if (scope == SpeechScope::Party) {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        if (!IsPartyVoiceEnabledForListenerLocked(evt.intendedRecipientGuid)) {
+            return false;
+        }
+    }
 
     PlayerVoiceModeSnapshot snap;
     if (!ServerAudioBus::Instance().GetPlayerVoiceMode(evt.intendedRecipientGuid, snap)) {
@@ -1780,6 +1797,21 @@ bool VoiceIntegrationModule::SendSttLangAckToPlayer(Player* player) {
     return SendFrameToPlayer(player, oss.str());
 }
 
+bool VoiceIntegrationModule::SendPartyVoiceAckToPlayer(Player* player) {
+    if (!player) return false;
+    const std::uint64_t playerGuid = player->GetObjectGuid().GetRawValue();
+    std::ostringstream oss;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const bool serverDefault = m_partyVoiceEnabled;
+        const bool effective = IsPartyVoiceEnabledForListenerLocked(playerGuid);
+        oss << "V1|PARTY_VOICE_ACK|"
+            << (effective ? 1 : 0) << "|"
+            << (serverDefault ? 1 : 0);
+    }
+    return SendFrameToPlayer(player, oss.str());
+}
+
 bool VoiceIntegrationModule::SendCancelToPlayer(Player* player, const std::string& reason) {
     if (!player) return false;
     const std::string target = FormatGuidToken(player->GetObjectGuid().GetRawValue());
@@ -1950,6 +1982,7 @@ void VoiceIntegrationModule::Initialize() {
         m_policyPreset = cfg.cloud.preset;
         m_cloudOptInRequired = cfg.cloud.cloudAudioOptInRequired;
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
+        m_partyVoiceEnabled = cfg.partyVoiceEnabled;
         m_sttAutoAllChannels = cfg.sttAutoAllChannels;
         m_allowBotVoice = cfg.allowBotVoice;
         m_botsHearRadius = cfg.botsHearRadius;
@@ -1976,6 +2009,7 @@ void VoiceIntegrationModule::Initialize() {
         m_lastSpatialUpdateMs = 0;
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
+        m_playerPartyVoiceEnabled.clear();
         m_pendingSpeakingFrames.clear();
         m_activeSpatialSpeakers.clear();
         m_disclosureVersion = cfg.cloud.disclosureVersion;
@@ -2095,6 +2129,7 @@ void VoiceIntegrationModule::Reload() {
     const bool shouldStopCloud = !cfg.enabled || cfg.cloud.preset == VoicePreset::Hybrid;
     bool policyChanged = false;
     bool voiceModePolicyChanged = false;
+    bool partyVoicePolicyChanged = false;
     std::shared_ptr<CloudAudioAdapter> cloud;
     std::shared_ptr<ServerAudioPipeline> offload;
     std::shared_ptr<StandaloneOffloadServer> standalone;
@@ -2115,6 +2150,7 @@ void VoiceIntegrationModule::Reload() {
             (m_serverOffloadEnabled != cfg.offload.enabled) ||
             (m_ttsBackend != cfg.offload.ttsBackend) ||
             (m_sttBackend != cfg.offload.sttBackend);
+        partyVoicePolicyChanged = (m_partyVoiceEnabled != cfg.partyVoiceEnabled);
         policyChanged = (m_enabled != cfg.enabled) ||
                         (m_commandModeEnabled != cfg.commandModeEnabled) ||
                         (m_policyPreset != cfg.cloud.preset) ||
@@ -2133,6 +2169,7 @@ void VoiceIntegrationModule::Reload() {
         m_policyPreset = cfg.cloud.preset;
         m_cloudOptInRequired = cfg.cloud.cloudAudioOptInRequired;
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
+        m_partyVoiceEnabled = cfg.partyVoiceEnabled;
         m_sttAutoAllChannels = cfg.sttAutoAllChannels;
         m_allowBotVoice = cfg.allowBotVoice;
         m_botsHearRadius = cfg.botsHearRadius;
@@ -2252,14 +2289,15 @@ void VoiceIntegrationModule::Reload() {
         RecomputeAndPublishAllVoiceModes();
     }
     RefreshOnlinePlayersPolicy(cfg.enabled, policyChanged);
-    if (cfg.enabled && sttLangPolicyChanged) {
+    if (cfg.enabled && (sttLangPolicyChanged || partyVoicePolicyChanged)) {
         World::SessionMap sessions = sWorld.GetAllSessions();
         for (World::SessionMap::const_iterator it = sessions.begin(); it != sessions.end(); ++it) {
             WorldSession* session = it->second;
             if (!session || session->IsHeadless()) continue;
             Player* player = session->GetPlayer();
             if (!player || session->GetPlayer() != player) continue;
-            SendSttLangAckToPlayer(player);
+            if (sttLangPolicyChanged) SendSttLangAckToPlayer(player);
+            if (partyVoicePolicyChanged) SendPartyVoiceAckToPlayer(player);
         }
     }
 
@@ -2300,6 +2338,7 @@ void VoiceIntegrationModule::Shutdown() {
         m_playerVoiceModes.clear();
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
+        m_playerPartyVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -2688,6 +2727,7 @@ void VoiceIntegrationModule::OnPlayerLogout(std::uint64_t playerGuid) {
         m_playerVoiceModes.erase(playerGuid);
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
+        m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -2739,6 +2779,7 @@ void VoiceIntegrationModule::OnPlayerLogout(Player* player) {
         m_playerVoiceModes.erase(playerGuid);
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
+        m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -2854,6 +2895,12 @@ std::uint64_t VoiceIntegrationModule::CurrentSessionEpoch(std::uint64_t playerGu
 
 void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, const TappedChatLine& line) {
     if (!IsEnabled()) return;
+    if (line.scope == SpeechScope::Party) {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        if (!IsPartyVoiceEnabledForListenerLocked(recipientGuid)) {
+            return;
+        }
+    }
     PlayerVoiceModeSnapshot snap;
     if (!ServerAudioBus::Instance().GetPlayerVoiceMode(recipientGuid, snap) ||
         snap.effective == VoiceMode::Players) {
@@ -2869,6 +2916,10 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
     bool queueSpeakingFallback = false;
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
+        if (acceptedMeta.scope == SpeechScope::Party &&
+            !IsPartyVoiceEnabledForListenerLocked(recipientGuid)) {
+            return;
+        }
         offload = m_serverAudio;
         ResolveSpatialRouteForListenerLocked(recipientGuid, acceptedMeta.scope,
                                              acceptedMeta.speakerGuid, spatialRouteId);
@@ -3040,6 +3091,7 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
         const bool capsOk = SendCapsToPlayer(player);
         SendVoicePrefsAckToPlayer(player);
         SendSttLangAckToPlayer(player);
+        SendPartyVoiceAckToPlayer(player);
         std::shared_ptr<StandaloneOffloadServer> standalone;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -3220,6 +3272,16 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
             offload->SetPlayerSttLangMode(playerGuid, effectiveMode);
         }
         return SendSttLangAckToPlayer(player);
+    }
+
+    if (parts[1] == "PARTY_VOICE") {
+        if (parts.size() != 3) return false;
+        if (parts[2] != "0" && parts[2] != "1") return false;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_playerPartyVoiceEnabled[playerGuid] = (parts[2] == "1");
+        }
+        return SendPartyVoiceAckToPlayer(player);
     }
 
     if (parts[1] == "PLAY_ACK") {

@@ -92,6 +92,17 @@ TwowVoiceIntegration.WorldChatAudioEnabled = 0
 #     Default: 1
 TwowVoiceIntegration.PartyVoiceEnabled = 1
 
+# Per-channel TTS voice switches (chat text ALWAYS remains visible when a channel is 0).
+# Default keeps ONLY Say and Party enabled; enable any other channel below as desired.
+TwowVoiceIntegration.SayVoiceEnabled = 1
+TwowVoiceIntegration.YellVoiceEnabled = 0
+TwowVoiceIntegration.WhisperVoiceEnabled = 0
+TwowVoiceIntegration.RaidVoiceEnabled = 0
+TwowVoiceIntegration.GuildVoiceEnabled = 0
+TwowVoiceIntegration.OfficerVoiceEnabled = 0
+TwowVoiceIntegration.NpcSayVoiceEnabled = 0
+TwowVoiceIntegration.NpcYellVoiceEnabled = 0
+
 # TwowVoiceIntegration.SttAutoAllChannels
 #     Controls how the addon's `auto` STT mode routes active chat channels AND emits extended
 #     policy flag bit 0x2000 (8192) in V1|CAPS / V1|POLICY.

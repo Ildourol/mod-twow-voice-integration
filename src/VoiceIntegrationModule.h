@@ -782,6 +782,7 @@ public:
     bool IsEnabled() const;
     bool IsCommandModeEnabled() const;
     bool IsWorldChatAudioEnabled() const;
+    bool IsSpeechScopeEnabled(SpeechScope scope) const;
     bool IsSttAutoAllChannelsEnabled() const;
 
     void Initialize();
@@ -895,6 +896,7 @@ private:
     void RefreshOnlinePlayersPolicy(bool sendCaps, bool sendOverrideCancel);
     std::uint32_t ComputePolicyFlagsLocked(bool accountOptIn) const;
     bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
+    bool IsSpeechScopeEnabledForListenerLocked(SpeechScope scope, std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
                                                            VoiceMode requested,
                                                            bool hideBotChat,
@@ -945,7 +947,15 @@ private:
     VoicePreset m_policyPreset = VoicePreset::Hybrid;
     bool m_cloudOptInRequired = true;
     bool m_worldChatAudioEnabled = false;
+    bool m_sayVoiceEnabled = true;
     bool m_partyVoiceEnabled = true;
+    bool m_yellVoiceEnabled = false;
+    bool m_whisperVoiceEnabled = false;
+    bool m_raidVoiceEnabled = false;
+    bool m_guildVoiceEnabled = false;
+    bool m_officerVoiceEnabled = false;
+    bool m_npcSayVoiceEnabled = false;
+    bool m_npcYellVoiceEnabled = false;
     bool m_sttAutoAllChannels = false;
     bool m_allowBotVoice = true;
     float m_botsHearRadius = 40.0f;

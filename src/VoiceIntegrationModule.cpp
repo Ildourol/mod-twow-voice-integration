@@ -54,7 +54,15 @@ struct ModuleRuntimeConfig {
     bool serverOverridesClient = true;
     bool proximityEnabled = true;
     bool worldChatAudioEnabled = false;
+    bool sayVoiceEnabled = true;
     bool partyVoiceEnabled = true;
+    bool yellVoiceEnabled = false;
+    bool whisperVoiceEnabled = false;
+    bool raidVoiceEnabled = false;
+    bool guildVoiceEnabled = false;
+    bool officerVoiceEnabled = false;
+    bool npcSayVoiceEnabled = false;
+    bool npcYellVoiceEnabled = false;
     bool sttAutoAllChannels = false;
     bool allowBotVoice = true;
     float botsHearRadius = 40.0f;
@@ -126,7 +134,15 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.serverOverridesClient = true; // server policy is always authoritative
     cfg.proximityEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.ProximityEnabled", true);
     cfg.worldChatAudioEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WorldChatAudioEnabled", false);
+    cfg.sayVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.SayVoiceEnabled", true);
     cfg.partyVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.PartyVoiceEnabled", true);
+    cfg.yellVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.YellVoiceEnabled", false);
+    cfg.whisperVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WhisperVoiceEnabled", false);
+    cfg.raidVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.RaidVoiceEnabled", false);
+    cfg.guildVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.GuildVoiceEnabled", false);
+    cfg.officerVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.OfficerVoiceEnabled", false);
+    cfg.npcSayVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.NpcSayVoiceEnabled", false);
+    cfg.npcYellVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.NpcYellVoiceEnabled", false);
     cfg.sttAutoAllChannels = sConfig.GetBoolDefault("TwowVoiceIntegration.SttAutoAllChannels", false);
     cfg.allowBotVoice = sConfig.GetBoolDefault("TwowVoiceIntegration.AllowBotVoice", true);
     cfg.botsHearRadius = ClampBotsHearRadius(
@@ -692,7 +708,7 @@ public:
 
             VoiceIntegrationModule& module = VoiceIntegrationModule::Instance();
             if (!module.IsEnabled()) return true;
-            if (msgType == CHAT_MSG_CHANNEL && !module.IsWorldChatAudioEnabled()) return true;
+            if (!module.IsSpeechScopeEnabled(scope)) return true;
 
             WorldPacket packet(original);
             packet.rpos(5u);
@@ -860,6 +876,42 @@ bool VoiceIntegrationModule::IsWorldChatAudioEnabled() const {
     return m_enabled && m_worldChatAudioEnabled;
 }
 
+bool VoiceIntegrationModule::IsSpeechScopeEnabled(SpeechScope scope) const {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    if (!m_enabled) return false;
+    switch (scope) {
+        case SpeechScope::Say:     return m_sayVoiceEnabled;
+        case SpeechScope::Party:   return m_partyVoiceEnabled;
+        case SpeechScope::Yell:    return m_yellVoiceEnabled;
+        case SpeechScope::Whisper: return m_whisperVoiceEnabled;
+        case SpeechScope::Raid:    return m_raidVoiceEnabled;
+        case SpeechScope::Guild:   return m_guildVoiceEnabled;
+        case SpeechScope::Officer: return m_officerVoiceEnabled;
+        case SpeechScope::NpcSay:  return m_npcSayVoiceEnabled;
+        case SpeechScope::NpcYell: return m_npcYellVoiceEnabled;
+        case SpeechScope::World:   return m_worldChatAudioEnabled;
+        default:                   return false;
+    }
+}
+
+bool VoiceIntegrationModule::IsSpeechScopeEnabledForListenerLocked(SpeechScope scope,
+                                                                   std::uint64_t listenerGuid) const {
+    if (!m_enabled) return false;
+    switch (scope) {
+        case SpeechScope::Say:     return m_sayVoiceEnabled;
+        case SpeechScope::Party:   return IsPartyVoiceEnabledForListenerLocked(listenerGuid);
+        case SpeechScope::Yell:    return m_yellVoiceEnabled;
+        case SpeechScope::Whisper: return m_whisperVoiceEnabled;
+        case SpeechScope::Raid:    return m_raidVoiceEnabled;
+        case SpeechScope::Guild:   return m_guildVoiceEnabled;
+        case SpeechScope::Officer: return m_officerVoiceEnabled;
+        case SpeechScope::NpcSay:  return m_npcSayVoiceEnabled;
+        case SpeechScope::NpcYell: return m_npcYellVoiceEnabled;
+        case SpeechScope::World:   return m_worldChatAudioEnabled;
+        default:                   return false;
+    }
+}
+
 bool VoiceIntegrationModule::IsSttAutoAllChannelsEnabled() const {
     std::lock_guard<std::mutex> lock(m_stateMutex);
     return m_enabled && m_sttAutoAllChannels;
@@ -997,9 +1049,9 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     if (evt.intendedRecipientGuid == 0 || evt.text.empty()) return false;
     if (evt.scope > static_cast<std::uint8_t>(SpeechScope::World)) return false;
     const SpeechScope scope = static_cast<SpeechScope>(evt.scope);
-    if (scope == SpeechScope::Party) {
+    {
         std::lock_guard<std::mutex> lock(m_stateMutex);
-        if (!IsPartyVoiceEnabledForListenerLocked(evt.intendedRecipientGuid)) {
+        if (!IsSpeechScopeEnabledForListenerLocked(scope, evt.intendedRecipientGuid)) {
             return false;
         }
     }
@@ -1982,7 +2034,15 @@ void VoiceIntegrationModule::Initialize() {
         m_policyPreset = cfg.cloud.preset;
         m_cloudOptInRequired = cfg.cloud.cloudAudioOptInRequired;
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
+        m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
+        m_yellVoiceEnabled = cfg.yellVoiceEnabled;
+        m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
+        m_raidVoiceEnabled = cfg.raidVoiceEnabled;
+        m_guildVoiceEnabled = cfg.guildVoiceEnabled;
+        m_officerVoiceEnabled = cfg.officerVoiceEnabled;
+        m_npcSayVoiceEnabled = cfg.npcSayVoiceEnabled;
+        m_npcYellVoiceEnabled = cfg.npcYellVoiceEnabled;
         m_sttAutoAllChannels = cfg.sttAutoAllChannels;
         m_allowBotVoice = cfg.allowBotVoice;
         m_botsHearRadius = cfg.botsHearRadius;
@@ -2169,7 +2229,15 @@ void VoiceIntegrationModule::Reload() {
         m_policyPreset = cfg.cloud.preset;
         m_cloudOptInRequired = cfg.cloud.cloudAudioOptInRequired;
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
+        m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
+        m_yellVoiceEnabled = cfg.yellVoiceEnabled;
+        m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
+        m_raidVoiceEnabled = cfg.raidVoiceEnabled;
+        m_guildVoiceEnabled = cfg.guildVoiceEnabled;
+        m_officerVoiceEnabled = cfg.officerVoiceEnabled;
+        m_npcSayVoiceEnabled = cfg.npcSayVoiceEnabled;
+        m_npcYellVoiceEnabled = cfg.npcYellVoiceEnabled;
         m_sttAutoAllChannels = cfg.sttAutoAllChannels;
         m_allowBotVoice = cfg.allowBotVoice;
         m_botsHearRadius = cfg.botsHearRadius;
@@ -2895,9 +2963,9 @@ std::uint64_t VoiceIntegrationModule::CurrentSessionEpoch(std::uint64_t playerGu
 
 void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, const TappedChatLine& line) {
     if (!IsEnabled()) return;
-    if (line.scope == SpeechScope::Party) {
+    {
         std::lock_guard<std::mutex> lock(m_stateMutex);
-        if (!IsPartyVoiceEnabledForListenerLocked(recipientGuid)) {
+        if (!IsSpeechScopeEnabledForListenerLocked(line.scope, recipientGuid)) {
             return;
         }
     }

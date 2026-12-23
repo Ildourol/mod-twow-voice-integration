@@ -92,6 +92,13 @@ TwowVoiceIntegration.WorldChatAudioEnabled = 0
 #     Default: 1
 TwowVoiceIntegration.PartyVoiceEnabled = 1
 
+# TwowVoiceIntegration.SelfVoiceEnabled
+#     Server master switch / default for hearing your own typed chat as TTS (self-echo).
+#     When 0, self-voice TTS is hard-disabled for all players (your own chat text always remains
+#     visible). When 1, players default to ON and can toggle on/off live via V1|SELF_VOICE.
+#     Default: 1
+TwowVoiceIntegration.SelfVoiceEnabled = 1
+
 # Per-channel TTS voice switches (chat text ALWAYS remains visible when a channel is 0).
 # Default keeps Say, Party, Yell, NpcSay, and NpcYell enabled; enable any other channel below.
 TwowVoiceIntegration.SayVoiceEnabled = 1

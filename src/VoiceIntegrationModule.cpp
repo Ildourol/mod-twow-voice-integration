@@ -56,6 +56,7 @@ struct ModuleRuntimeConfig {
     bool worldChatAudioEnabled = false;
     bool sayVoiceEnabled = true;
     bool partyVoiceEnabled = true;
+    bool selfVoiceEnabled = true;
     bool yellVoiceEnabled = true;
     bool whisperVoiceEnabled = false;
     bool raidVoiceEnabled = false;
@@ -136,6 +137,7 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.worldChatAudioEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WorldChatAudioEnabled", false);
     cfg.sayVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.SayVoiceEnabled", true);
     cfg.partyVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.PartyVoiceEnabled", true);
+    cfg.selfVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.SelfVoiceEnabled", true);
     cfg.yellVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.YellVoiceEnabled", true);
     cfg.whisperVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WhisperVoiceEnabled", false);
     cfg.raidVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.RaidVoiceEnabled", false);
@@ -742,8 +744,11 @@ public:
                 packet >> senderGuid;
             }
 
-            // Never tap the player's own outgoing chat echo into TTS.
-            if (senderGuid == session->GetPlayer()->GetObjectGuid()) return true;
+            // Skip the player's own outgoing chat echo unless self-voice is enabled for this listener.
+            if (senderGuid == session->GetPlayer()->GetObjectGuid() &&
+                !module.IsSelfVoiceEnabledForListener(senderGuid.GetRawValue())) {
+                return true;
+            }
 
             uint32 textLen = 0;
             packet >> textLen;
@@ -845,6 +850,7 @@ VoiceIntegrationModule::~VoiceIntegrationModule() {
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
+        m_playerSelfVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -1045,6 +1051,19 @@ bool VoiceIntegrationModule::IsPartyVoiceEnabledForListenerLocked(std::uint64_t 
         m_playerPartyVoiceEnabled.find(listenerGuid);
     if (it != m_playerPartyVoiceEnabled.end()) return it->second;
     return true;
+}
+
+bool VoiceIntegrationModule::IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const {
+    if (!m_selfVoiceEnabled) return false;
+    std::unordered_map<std::uint64_t, bool>::const_iterator it =
+        m_playerSelfVoiceEnabled.find(listenerGuid);
+    if (it != m_playerSelfVoiceEnabled.end()) return it->second;
+    return true;
+}
+
+bool VoiceIntegrationModule::IsSelfVoiceEnabledForListener(std::uint64_t listenerGuid) const {
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    return IsSelfVoiceEnabledForListenerLocked(listenerGuid);
 }
 
 bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientEvent& evt) {
@@ -1938,6 +1957,21 @@ bool VoiceIntegrationModule::SendPartyVoiceAckToPlayer(Player* player) {
     return SendFrameToPlayer(player, oss.str());
 }
 
+bool VoiceIntegrationModule::SendSelfVoiceAckToPlayer(Player* player) {
+    if (!player) return false;
+    const std::uint64_t playerGuid = player->GetObjectGuid().GetRawValue();
+    std::ostringstream oss;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const bool serverDefault = m_selfVoiceEnabled;
+        const bool effective = IsSelfVoiceEnabledForListenerLocked(playerGuid);
+        oss << "V1|SELF_VOICE_ACK|"
+            << (effective ? 1 : 0) << "|"
+            << (serverDefault ? 1 : 0);
+    }
+    return SendFrameToPlayer(player, oss.str());
+}
+
 bool VoiceIntegrationModule::SendCancelToPlayer(Player* player, const std::string& reason) {
     if (!player) return false;
     const std::string target = FormatGuidToken(player->GetObjectGuid().GetRawValue());
@@ -2110,6 +2144,7 @@ void VoiceIntegrationModule::Initialize() {
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
         m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
+        m_selfVoiceEnabled = cfg.selfVoiceEnabled;
         m_yellVoiceEnabled = cfg.yellVoiceEnabled;
         m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
         m_raidVoiceEnabled = cfg.raidVoiceEnabled;
@@ -2144,6 +2179,7 @@ void VoiceIntegrationModule::Initialize() {
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
         m_playerPartyVoiceEnabled.clear();
+        m_playerSelfVoiceEnabled.clear();
         m_pendingSpeakingFrames.clear();
         m_activeSpatialSpeakers.clear();
         m_disclosureVersion = cfg.cloud.disclosureVersion;
@@ -2264,6 +2300,7 @@ void VoiceIntegrationModule::Reload() {
     bool policyChanged = false;
     bool voiceModePolicyChanged = false;
     bool partyVoicePolicyChanged = false;
+    bool selfVoicePolicyChanged = false;
     std::shared_ptr<CloudAudioAdapter> cloud;
     std::shared_ptr<ServerAudioPipeline> offload;
     std::shared_ptr<StandaloneOffloadServer> standalone;
@@ -2285,6 +2322,7 @@ void VoiceIntegrationModule::Reload() {
             (m_ttsBackend != cfg.offload.ttsBackend) ||
             (m_sttBackend != cfg.offload.sttBackend);
         partyVoicePolicyChanged = (m_partyVoiceEnabled != cfg.partyVoiceEnabled);
+        selfVoicePolicyChanged = (m_selfVoiceEnabled != cfg.selfVoiceEnabled);
         policyChanged = (m_enabled != cfg.enabled) ||
                         (m_commandModeEnabled != cfg.commandModeEnabled) ||
                         (m_policyPreset != cfg.cloud.preset) ||
@@ -2305,6 +2343,7 @@ void VoiceIntegrationModule::Reload() {
         m_worldChatAudioEnabled = cfg.worldChatAudioEnabled;
         m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
+        m_selfVoiceEnabled = cfg.selfVoiceEnabled;
         m_yellVoiceEnabled = cfg.yellVoiceEnabled;
         m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
         m_raidVoiceEnabled = cfg.raidVoiceEnabled;
@@ -2431,7 +2470,7 @@ void VoiceIntegrationModule::Reload() {
         RecomputeAndPublishAllVoiceModes();
     }
     RefreshOnlinePlayersPolicy(cfg.enabled, policyChanged);
-    if (cfg.enabled && (sttLangPolicyChanged || partyVoicePolicyChanged)) {
+    if (cfg.enabled && (sttLangPolicyChanged || partyVoicePolicyChanged || selfVoicePolicyChanged)) {
         World::SessionMap sessions = sWorld.GetAllSessions();
         for (World::SessionMap::const_iterator it = sessions.begin(); it != sessions.end(); ++it) {
             WorldSession* session = it->second;
@@ -2440,6 +2479,7 @@ void VoiceIntegrationModule::Reload() {
             if (!player || session->GetPlayer() != player) continue;
             if (sttLangPolicyChanged) SendSttLangAckToPlayer(player);
             if (partyVoicePolicyChanged) SendPartyVoiceAckToPlayer(player);
+            if (selfVoicePolicyChanged) SendSelfVoiceAckToPlayer(player);
         }
     }
 
@@ -2481,6 +2521,7 @@ void VoiceIntegrationModule::Shutdown() {
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
+        m_playerSelfVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -2870,6 +2911,7 @@ void VoiceIntegrationModule::OnPlayerLogout(std::uint64_t playerGuid) {
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
+        m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -2922,6 +2964,7 @@ void VoiceIntegrationModule::OnPlayerLogout(Player* player) {
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
+        m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -3040,6 +3083,10 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         if (!IsSpeechScopeEnabledForListenerLocked(line.scope, recipientGuid)) {
+            return;
+        }
+        if (line.senderGuid != 0 && recipientGuid == line.senderGuid &&
+            !IsSelfVoiceEnabledForListenerLocked(recipientGuid)) {
             return;
         }
     }
@@ -3234,6 +3281,7 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
         SendVoicePrefsAckToPlayer(player);
         SendSttLangAckToPlayer(player);
         SendPartyVoiceAckToPlayer(player);
+        SendSelfVoiceAckToPlayer(player);
         std::shared_ptr<StandaloneOffloadServer> standalone;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -3424,6 +3472,16 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
             m_playerPartyVoiceEnabled[playerGuid] = (parts[2] == "1");
         }
         return SendPartyVoiceAckToPlayer(player);
+    }
+
+    if (parts[1] == "SELF_VOICE") {
+        if (parts.size() != 3) return false;
+        if (parts[2] != "0" && parts[2] != "1") return false;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_playerSelfVoiceEnabled[playerGuid] = (parts[2] == "1");
+        }
+        return SendSelfVoiceAckToPlayer(player);
     }
 
     if (parts[1] == "PLAY_ACK") {

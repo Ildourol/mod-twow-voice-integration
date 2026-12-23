@@ -384,8 +384,6 @@ public:
                            std::uint64_t nowMs, VoiceLineMetadata* outAccepted = nullptr) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_config.tapEnabled || recipientGuid == 0) return false;
-        // Defensive guard: never tap a player's own outgoing chat echo as TTS.
-        if (recipientGuid != 0 && line.senderGuid != 0 && recipientGuid == line.senderGuid) return false;
 
         // LANG_ADDON is filtered in the core adapter before this call as a hard loop guard.
         if (line.scope < SpeechScope::Say || line.scope > SpeechScope::World) return false;
@@ -786,6 +784,7 @@ public:
     bool IsWorldChatAudioEnabled() const;
     bool IsSpeechScopeEnabled(SpeechScope scope) const;
     bool IsSttAutoAllChannelsEnabled() const;
+    bool IsSelfVoiceEnabledForListener(std::uint64_t listenerGuid) const;
 
     void Initialize();
     void Reload();
@@ -888,6 +887,7 @@ private:
     bool SendVoicePrefsAckToPlayer(Player* player);
     bool SendSttLangAckToPlayer(Player* player);
     bool SendPartyVoiceAckToPlayer(Player* player);
+    bool SendSelfVoiceAckToPlayer(Player* player);
     bool SendCancelToPlayer(Player* player, const std::string& reason);
     bool HandleClientControlFrame(Player* player, const std::string& frame);
     void EmitCloudTextFallbackNotice(std::uint64_t requesterGuid, const std::string& detail);
@@ -898,6 +898,7 @@ private:
     void RefreshOnlinePlayersPolicy(bool sendCaps, bool sendOverrideCancel);
     std::uint32_t ComputePolicyFlagsLocked(bool accountOptIn) const;
     bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
+    bool IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     bool IsSpeechScopeEnabledForListenerLocked(SpeechScope scope, std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
                                                            VoiceMode requested,
@@ -951,6 +952,7 @@ private:
     bool m_worldChatAudioEnabled = false;
     bool m_sayVoiceEnabled = true;
     bool m_partyVoiceEnabled = true;
+    bool m_selfVoiceEnabled = true;
     bool m_yellVoiceEnabled = true;
     bool m_whisperVoiceEnabled = false;
     bool m_raidVoiceEnabled = false;
@@ -971,6 +973,7 @@ private:
     std::unordered_map<std::uint64_t, PlayerVoicePrefs> m_playerVoicePrefs;
     std::unordered_map<std::uint64_t, std::uint8_t> m_playerSttLangModes;
     std::unordered_map<std::uint64_t, bool> m_playerPartyVoiceEnabled;
+    std::unordered_map<std::uint64_t, bool> m_playerSelfVoiceEnabled;
     std::unordered_map<std::string, PendingSoundOnlyTransaction> m_pendingSoundOnly;
     std::uint64_t m_nextSoundOnlyMsgSeq = 0;
 

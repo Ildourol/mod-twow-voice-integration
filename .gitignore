@@ -21,3 +21,6 @@ dist/
 *.p12
 *.conf
 !*.conf.dist
+
+# Local pinned third-party source checkouts
+deps/opus/

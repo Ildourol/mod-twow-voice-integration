@@ -1,0 +1,363 @@
+{
+  "schemaVersion": "1.0.0",
+  "manifestId": "twow-voice-model-pack-v1",
+  "generatedAt": "2026-12-22T14:30:00+01:00",
+  "phase": "02-implementation",
+  "status": "SHA256_VERIFIED_OUT_OF_TREE",
+  "description": "Pinned upstream model artifacts for 64-bit below-normal twow-voice-stt (whisper.cpp + Silero VAD) and twow-voice-tts (sherpa-onnx PocketTTS). Weight files are never bundled in git and never downloaded automatically. SHA-256 values are explicit placeholders until verified offline by the user/maintainer and filled in.",
+  "policy": {
+    "autoDownload": false,
+    "requireExplicitUserOptIn": true,
+    "requireSha256VerifiedBeforeUse": true,
+    "scriptDefaultMode": "DryRun",
+    "skipWhenPresetIsCloud": true,
+    "neverBundleInGit": true,
+    "noNetworkInWorkers": true,
+    "allowCcByNc4_0Clips": false,
+    "allowBaseQ5_0": false
+  },
+  "runtimeDependencies": [
+    {
+      "id": "whisper.cpp",
+      "pinnedCommitSha": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+      "branch": "master",
+      "repo": "https://github.com/ggml-org/whisper.cpp.git",
+      "license": "MIT",
+      "linkage": "static",
+      "target": "twow-voice-stt",
+      "buildPolicy": {
+        "BUILD_SHARED_LIBS": false,
+        "WHISPER_BUILD_TESTS": false,
+        "WHISPER_BUILD_EXAMPLES": false,
+        "WHISPER_BUILD_SERVER": false,
+        "WHISPER_CURL": false,
+        "WHISPER_SDL2": false,
+        "gpuBackends": false
+      }
+    },
+    {
+      "id": "sherpa-onnx",
+      "pinnedCommitSha": "5e66ba3db9e93f1b76a7ae748f15e343ecbb6786",
+      "branch": "master",
+      "repo": "https://github.com/k2-fsa/sherpa-onnx.git",
+      "repoVersion": "2.0.4",
+      "referenceRuntimeReleaseReviewed": "v2.0.1 (CompanionVoice fetch_sherpa.sh; version drift requires compatibility verification)",
+      "license": "Apache-2.0",
+      "linkage": "static",
+      "target": "twow-voice-tts",
+      "notes": "Static libraries (sherpa-onnx C API/core plus ONNX Runtime static libraries) must be supplied explicitly at build configure time. ONNX Runtime is MIT-licensed."
+    },
+    {
+      "id": "pocket-tts",
+      "pinnedCommitSha": "796abfa0037a4172e9334566b3cfbf6df8eec240",
+      "branch": "main",
+      "repo": "https://github.com/kyutai-labs/pocket-tts.git",
+      "license": "MIT (code only; weights are separate and gated CC-BY-4.0)",
+      "role": "reference specification only; Python runtime is not ship-loaded"
+    },
+    {
+      "id": "miniaudio",
+      "pinnedCommitSha": "877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+      "branch": "master",
+      "repo": "https://github.com/mackron/miniaudio.git",
+      "license": "Unlicense OR MIT-0",
+      "linkage": "static single-header (decoder only: MA_NO_DEVICE_IO/MA_NO_ENGINE)",
+      "target": "twow-voice-tts"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "whisper-base-q8_0",
+      "component": "stt",
+      "role": "Default multilingual Whisper GGML STT model",
+      "required": true,
+      "variant": "base-q8_0",
+      "upstream": {
+        "repository": "ggml-org/whisper.cpp",
+        "pinnedCommitSha": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+        "sourceHost": "https://huggingface.co/ggerganov/whisper.cpp",
+        "fileName": "ggml-base-q8_0.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin",
+        "listedInPinnedScript": "models/download-ggml-model.sh (model list includes base-q8_0)"
+      },
+      "expectedFileName": "ggml-base-q8_0.bin",
+      "installRelativePath": "models/stt/ggml-base-q8_0.bin",
+      "sizeBytes": 81768585,
+      "sizeNote": "Verified via huggingface.co API (ggerganov/whisper.cpp).",
+      "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "referenceUpstreamHashNote": "models/README.md publishes a short SHA only for the f16 base row, not for quantized assets; pin the full file SHA-256 after offline download.",
+      "license": {
+        "code": "MIT",
+        "weights": "OpenAI Whisper model weights (MIT claimed; verify redistribution/attribution before distribution)",
+        "redistributionAllowed": "MIT code permitted; confirm weight terms",
+        "notes": [
+          "Keep model file outside git; user-initiated offline download only.",
+          "Default multilingual model; .en variants are opt-in and restrict language policy."
+        ]
+      }
+    },
+    {
+      "id": "whisper-tiny-q8_0",
+      "component": "stt",
+      "role": "Optional smaller/faster Whisper GGML STT variant (--model-variant tiny-q8_0)",
+      "required": false,
+      "variant": "tiny-q8_0",
+      "upstream": {
+        "repository": "ggml-org/whisper.cpp",
+        "pinnedCommitSha": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+        "sourceHost": "https://huggingface.co/ggerganov/whisper.cpp",
+        "fileName": "ggml-tiny-q8_0.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q8_0.bin",
+        "listedInPinnedScript": "models/download-ggml-model.sh (model list includes tiny-q8_0)"
+      },
+      "expectedFileName": "ggml-tiny-q8_0.bin",
+      "installRelativePath": "models/stt/ggml-tiny-q8_0.bin",
+      "sizeBytes": 43537433,
+      "sizeNote": "Verified via huggingface.co API (ggerganov/whisper.cpp).",
+      "sha256": "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "license": {
+        "code": "MIT",
+        "weights": "OpenAI Whisper model weights (MIT claimed; verify)",
+        "notes": [
+          "Optional alternative; quality/latency trade-off against base-q8_0 is unmeasured."
+        ]
+      }
+    },
+    {
+      "id": "whisper-small-q8_0",
+      "component": "stt",
+      "role": "Optional larger Whisper GGML STT variant (--model-variant small-q8_0)",
+      "required": false,
+      "variant": "small-q8_0",
+      "upstream": {
+        "repository": "ggml-org/whisper.cpp",
+        "pinnedCommitSha": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+        "sourceHost": "https://huggingface.co/ggerganov/whisper.cpp",
+        "fileName": "ggml-small-q8_0.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin",
+        "listedInPinnedScript": "models/download-ggml-model.sh (model list includes small-q8_0)"
+      },
+      "expectedFileName": "ggml-small-q8_0.bin",
+      "installRelativePath": "models/stt/ggml-small-q8_0.bin",
+      "sizeBytes": 264464607,
+      "sizeNote": "Verified via huggingface.co API (ggerganov/whisper.cpp).",
+      "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "license": {
+        "code": "MIT",
+        "weights": "OpenAI Whisper model weights (MIT claimed; verify)",
+        "notes": [
+          "Exceeds the provisional STT RSS budget; opt-in only after target Windows x64 memory measurements."
+        ]
+      }
+    },
+    {
+      "id": "silero-vad-v6.2.0-ggml",
+      "component": "stt",
+      "role": "Standalone Silero VAD GGML model (n_threads=2 pre-gate)",
+      "required": true,
+      "variant": "silero-v6.2.0",
+      "upstream": {
+        "repository": "ggml-org/whisper-vad",
+        "pinnedCommitSha": "n/a (downloaded by pinned whisper.cpp models/download-vad-model.sh)",
+        "sourceHost": "https://huggingface.co/ggml-org/whisper-vad",
+        "fileName": "ggml-silero-v6.2.0.bin",
+        "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+        "listedInPinnedScript": "models/download-vad-model.sh (models: silero-v5.1.2, silero-v6.2.0)"
+      },
+      "expectedFileName": "ggml-silero-v6.2.0.bin",
+      "installRelativePath": "models/stt/ggml-silero-v6.2.0.bin",
+      "sizeBytes": 885098,
+      "sizeNote": "Verified via huggingface.co API (ggml-org/whisper-vad).",
+      "sha256": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "license": {
+        "code": "MIT (whisper.cpp integration)",
+        "weights": "UNVERIFIED in pinned whisper.cpp snapshot; verify Silero VAD upstream model license/redistribution terms before bundling",
+        "redistributionAllowed": "Pending legal/upstream confirmation",
+        "notes": [
+          "Required for default standalone Silero VAD path; --no-vad exists only as an explicit diagnostic fallback."
+        ]
+      }
+    },
+    {
+      "id": "pocket-tts-int8-onnx-2026-01-26",
+      "component": "tts",
+      "role": "sherpa-onnx PocketTTS int8 model package (source of lm_main.int8.onnx, text_conditioner.onnx, vocab.json, token_scores.json)",
+      "required": true,
+      "variant": "int8-2026-01-26",
+      "upstream": {
+        "repository": "k2-fsa/sherpa-onnx",
+        "releaseTag": "tts-models",
+        "sourceHost": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models",
+        "fileName": "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+        "listedInPinnedScript": "CompanionVoice tools/fetch_sherpa.sh:L12"
+      },
+      "expectedFileName": "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+      "installRelativePath": "models/tts/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+      "sizeBytes": 98337865,
+      "sizeNote": "Verified via GitHub Releases API (k2-fsa/sherpa-onnx tag tts-models); note upstream archive hash differs from historical CompanionVoice fetch_sherpa.sh snapshot.",
+      "sha256": "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "referenceSha256FromUpstreamScript": "2f3b88823cbbb9bf0b2477ec8ae7b3fec417b3a87b6bb5f256dba66f2ad967cb",
+      "referenceSha256Source": "CompanionVoice@fcbf63d8dbf7f6661a2840e4e2a89f3528b47f9b:tools/fetch_sherpa.sh:L12 (upstream-pinned reference only; not independently re-verified here)",
+      "license": {
+        "code": "Apache-2.0 (sherpa-onnx); MIT (PocketTTS Python code)",
+        "weights": "PocketTTS weights CC-BY-4.0 (gated repository with use policy/consent terms); KevinAHM ONNX export carries inherited CC-BY-4.0 weights, Apache-2.0 export code",
+        "redistributionAllowed": "Gated/conditional: explicit acceptance required; do not clone real people's voices without consent",
+        "notes": [
+          "English-only package; non-English replies must route to cloud TTS (if opted in) or text-only.",
+          "Contains lm_main.int8.onnx, text_conditioner.onnx, vocab.json, token_scores.json, and an encoder.onnx that CompanionVoice reports only reads ~1 s of reference; verify encoder suitability or use an approved dynamic encoder export."
+        ]
+      }
+    },
+    {
+      "id": "pocket-tts-full-2026-01-26",
+      "component": "tts",
+      "role": "sherpa-onnx PocketTTS full-precision package (source of lm_flow.onnx and decoder.onnx for the split pack)",
+      "required": true,
+      "variant": "full-2026-01-26",
+      "upstream": {
+        "repository": "k2-fsa/sherpa-onnx",
+        "releaseTag": "tts-models",
+        "sourceHost": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models",
+        "fileName": "sherpa-onnx-pocket-tts-2026-01-26.tar.bz2",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-2026-01-26.tar.bz2",
+        "listedInPinnedScript": "CompanionVoice tools/fetch_sherpa.sh:L14"
+      },
+      "expectedFileName": "sherpa-onnx-pocket-tts-2026-01-26.tar.bz2",
+      "installRelativePath": "models/tts/sherpa-onnx-pocket-tts-2026-01-26.tar.bz2",
+      "sizeBytes": 168148772,
+      "sizeNote": "Verified via GitHub Releases API (k2-fsa/sherpa-onnx tag tts-models); note upstream archive hash differs from historical CompanionVoice fetch_sherpa.sh snapshot.",
+      "sha256": "cb2eab02aa70db813129d6d601cd5134ab0fcf55b557d0ee12460f2332200321",
+      "sha256Placeholder": false,
+      "sha256Verified": true,
+      "referenceSha256FromUpstreamScript": "61422a478ef09d9b2c067261fb822e11786e0c86842c76d8633b7069968be7b5",
+      "referenceSha256Source": "CompanionVoice@fcbf63d8dbf7f6661a2840e4e2a89f3528b47f9b:tools/fetch_sherpa.sh:L14 (upstream-pinned reference only; not independently re-verified here)",
+      "license": {
+        "code": "Apache-2.0 (sherpa-onnx); MIT (PocketTTS Python code)",
+        "weights": "PocketTTS weights CC-BY-4.0 (gated repository with use policy/consent terms)",
+        "redistributionAllowed": "Gated/conditional: explicit acceptance required",
+        "notes": [
+          "Used only for lm_flow.onnx and decoder.onnx in the recommended split pack."
+        ]
+      }
+    }
+  ],
+  "ttsRequiredModelFiles": [
+    {
+      "name": "lm_flow.int8.onnx",
+      "fallback": "lm_flow.onnx",
+      "sourceArtifact": "pocket-tts-full-2026-01-26"
+    },
+    {
+      "name": "lm_main.int8.onnx",
+      "fallback": "lm_main.onnx",
+      "sourceArtifact": "pocket-tts-int8-onnx-2026-01-26"
+    },
+    {
+      "name": "encoder.onnx",
+      "fallback": null,
+      "sourceArtifact": "pocket-tts-int8-onnx-2026-01-26",
+      "note": "Verify reference-length handling; CompanionVoice shipped a separate dynamic encoder export not present in pinned snapshots."
+    },
+    {
+      "name": "vocab.json",
+      "fallback": null,
+      "sourceArtifact": "pocket-tts-int8-onnx-2026-01-26"
+    },
+    {
+      "name": "token_scores.json",
+      "fallback": null,
+      "sourceArtifact": "pocket-tts-int8-onnx-2026-01-26"
+    },
+    {
+      "name": "text_conditioner.onnx",
+      "fallback": null,
+      "sourceArtifact": "pocket-tts-int8-onnx-2026-01-26"
+    },
+    {
+      "name": "decoder.int8.onnx",
+      "fallback": "decoder.onnx",
+      "sourceArtifact": "pocket-tts-full-2026-01-26"
+    }
+  ],
+  "licenseNotes": {
+    "whisper": {
+      "codeLicense": "MIT (whisper.cpp LICENSE)",
+      "weightsLicense": "OpenAI Whisper model weights (MIT claimed; verify prior to redistribution)",
+      "citation": "whisper.cpp@c331e9ca30b539cb5104150cabd654b6d6cd011c:LICENSE:L1-L8; models/README.md#Available models:L42-L63",
+      "separateFromVoiceClips": true
+    },
+    "sileroVad": {
+      "codeLicense": "MIT (whisper.cpp VAD integration); Silero VAD upstream model weights license requires verification",
+      "weightsLicense": "UNVERIFIED in pinned snapshot; confirm before bundling",
+      "citation": "whisper.cpp@c331e9ca30b539cb5104150cabd654b6d6cd011c:README.md#Voice Activity Detection (VAD):L908-L955; models/download-vad-model.sh",
+      "separateFromVoiceClips": true
+    },
+    "pocketTts": {
+      "codeLicense": "MIT (kyutai pocket-tts LICENSE); Apache-2.0 (sherpa-onnx; KevinAHM ONNX export code)",
+      "weightsLicense": "CC-BY-4.0 (gated; use policy and consent terms apply)",
+      "gated": true,
+      "onnxExportLicense": "CC-BY-4.0 inherited weights, Apache-2.0 export code",
+      "citations": [
+        "pocket-tts@796abfa0037a4172e9334566b3cfbf6df8eec240:LICENSE:L1-L23",
+        "sherpa-onnx@5e66ba3db9e93f1b76a7ae748f15e343ecbb6786:sherpa-onnx/c-api/c-api.h:L2719-L2723",
+        "CompanionVoice@fcbf63d8dbf7f6661a2840e4e2a89f3528b47f9b:THIRD_PARTY.txt:L1-L9"
+      ],
+      "notes": [
+        "Attribution required (CC-BY-4.0). Do not represent cloned real people's voices; designed voices only.",
+        "Per-dataset voice embeddings in kyutai/tts-voices include CC-BY-NC-4.0; those are excluded."
+      ]
+    },
+    "sherpaOnnx": {
+      "codeLicense": "Apache-2.0",
+      "onnxRuntimeLicense": "MIT",
+      "citation": "sherpa-onnx@5e66ba3db9e93f1b76a7ae748f15e343ecbb6786:CMakeLists.txt:L33-L38"
+    },
+    "miniaudio": {
+      "codeLicense": "Unlicense OR MIT-0",
+      "citation": "miniaudio@877ea4a7c2601c7b0f2a44e83dfac42e6470fea6:LICENSE:L1-L18"
+    },
+    "voiceClips": {
+      "includedInManifest": false,
+      "presentInPinnedRepos": false,
+      "allowedProvenance": "Curated, documented designed voice pack under the addon voices/ directory; provenance and per-clip license verified before packaging",
+      "prohibitedProvenance": [
+        "CC-BY-NC-4.0 voice embeddings/clips (NO CC-BY-NC-4.0 clips)",
+        "Cloned real-person voices without consent",
+        "Blizzard/Turtle WoW proprietary game assets"
+      ],
+      "notes": [
+        "40 reference takes (20 race/sex buckets, 3 neutral variants) are absent from pinned snapshots; worker catalog ships mapping/fallbacks only.",
+        "English Pronounce.lua respellings apply only to local English TTS, never cloud/non-English."
+      ]
+    }
+  },
+  "excludedAssets": [
+    {
+      "id": "cc-by-nc-4.0-voice-embeddings",
+      "reason": "Non-commercial per-dataset voice embeddings/clips are prohibited; exclude all CC-BY-NC-4.0 voice assets from model pack and addon voices/."
+    },
+    {
+      "id": "whisper-base-q5_0",
+      "reason": "Not listed as a pre-converted asset in pinned whisper.cpp models/download-ggml-model.sh; use pre-converted base-q8_0 (or base-q5_1/smaller tiny/small variants) or only add after an approved offline quantize step with a pinned SHA-256."
+    },
+    {
+      "id": "python-pocket-tts-runtime",
+      "reason": "Requires Python+PyTorch+gated Hugging Face weight download; the client ships only the native 64-bit worker with static sherpa-onnx."
+    }
+  ],
+  "workerModelDirectoryNotes": {
+    "stt": "Pass --model-dir <dir containing ggml-base-q8_0.bin and ggml-silero-v6.2.0.bin> (or --model/--vad-model explicit paths) to twow-voice-stt.",
+    "tts": "Assemble the 7 required files listed in ttsRequiredModelFiles into one directory and pass --model <dir> to twow-voice-tts; bytes are lazy-checked on first SPEAK."
+  }
+}

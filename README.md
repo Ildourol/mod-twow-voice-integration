@@ -7,50 +7,57 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
   - **Players Only** — player-to-player proximity voice only; bots/NPCs never hear your mic.
   - **Players + Bots** — proximity voice plus bot/NPC voice replies (optionally hiding bot/NPC reply text and echoing your spoken text locally without double replies).
   - **Bots Only** — mic talks to bots/NPCs (visible chat typing, or hidden voice-only replies when enabled).
-- **Live Proximity & Spatial Audio (`V1|VOICE_PREFS`)** — `.conf` provides defaults and hard safety caps; players override full-volume distance, max hear distance, bot hearing radius, stereo panning, and party spatialization live from the addon.
 - **Speaking Indicators (`V1|TALKER` / `V1|SPEAKING`)** — maps spatial bot/NPC routes and legacy 2D TTS fallback to `guid` + `name` (`TwowVoiceIntegration.SpeakingIndicatorsEnabled = 1`).
-- **3-Mode STT Language Selector (`V1|STT_LANG`)** — choose **Primary** (fastest single-language), **Dual** (bilingual comparison strictly between `.conf` primary and secondary languages), or **Auto** (full Whisper auto-detect), plus configurable `SttModelVariant`.
-- **Preserves Existing Engines** — integrates cleanly with `mod-twow-azeroth-voices` without duplicating the LLM engine, memories, or personalities.
+- **3-Mode STT Language Selector (`V1|STT_LANG`)** — choose **Primary** (fastest single-language), **Pair** (bilingual comparison between `.conf` primary and secondary languages), or **Auto** (full Whisper auto-detect), plus configurable `SttModelVariant`.
+- **Live Proximity & Spatial Audio (`V1|VOICE_PREFS`)** — `.conf` provides defaults and hard safety caps; players adjust live overrides inside those caps from the addon.
+- **Preserves Existing Engines** — integrates with `mod-twow-azeroth-voices` without duplicating the LLM engine, memories, or personalities.
 
-## Layout
-```text
-conf/                  mod-twow-voice-integration.conf.dist
-src/                   Module C++ sources
-mod-twow-voice-integration.cmake
-```
+## Releases
+- **Server workers + 120 voices** (`TwowVoice-Server-Workers-V1.0.zip`): [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0)
+- **Client DLL + AddOn** (`TwowVoice-Client-V1.0.zip`): [`mod-twow-proximity-voice` V1.0](https://github.com/Ildourol/mod-twow-proximity-voice/releases/tag/V1.0)
 
-## Setup
-1. Place this directory under `core/modules/mod-twow-voice-integration`.
-2. Ensure the companion dependencies are available for CMake:
-   - `modules/shared/include/TwowVoice/` (shared protocol headers)
-   - `WorkerIpc.hpp` (`-DTWOW_VOICE_WORKERS_COMMON_DIR=<path>` if outside the default layout)
-   - Optional static `libopus` for 48 kHz/20 ms Opus framing
-   - Server worker binaries (`twow-voice-tts.exe`, `twow-voice-stt.exe`) and models under `Server/bin/voice_models/`
-3. Copy `conf/mod-twow-voice-integration.conf.dist` to `etc/modules/mod-twow-voice-integration.conf` and configure your options.
-4. Rebuild `mangosd` statically via your core CMake build.
-5. Install the client DLL + **TwowVoice** addon from [`mod-twow-proximity-voice` Releases](https://github.com/Ildourol/mod-twow-proximity-voice/releases).
+## Quick Start
+1. Place this repository at `core/modules/mod-twow-voice-integration` (shared headers are vendored under `deps/include/` as a fallback when outside a multi-repo workspace).
+2. Provide `libopus` (BSD-3-Clause, pinned commit `02ba31e11009478dfde4a0604f2e56a8cefd7548`) via one of:
+   - `tools/Install-VoiceIntegration.ps1 -FetchOpus` (Windows) or `tools/install-voice-integration.sh --fetch-opus` (Linux),
+   - `-DTWOW_VOICE_OPUS_DIR=<path>` or system `libopus-dev` (`pkg-config`), or
+   - `-DTWOW_VOICE_ALLOW_NO_OPUS=ON` (stub-only build; disables server-side Opus TTS/STT offload).
+3. Configure `core` with **`-DMODULES=static`** and rebuild `mangosd` (explicit header overrides `-DTWOW_VOICE_SHARED_INC_DIR=<path>` and `-DTWOW_VOICE_WORKERS_COMMON_DIR=<path>` are also supported).
+4. Apply **`sql/characters/001_twow_voice_init.sql`** to your `characters` database (additive `CREATE TABLE IF NOT EXISTS`; `001_twow_voice_rollback.sql` is manual/operator-approved only).
+5. Copy `conf/mod-twow-voice-integration.conf.dist` to your runtime config path:
+   - **Windows**: `<server_root>/modules/mod-twow-voice-integration.conf`
+   - **Linux**: `<prefix>/etc/modules/mod-twow-voice-integration.conf`
+6. Extract `TwowVoice-Server-Workers-V1.0.zip` on the server and install `TwowVoice-Client-V1.0.zip` on clients.
+
+## Documentation & Tooling
+- [docs/INSTALL.md](docs/INSTALL.md) — full operator installation guide
+- [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md) — automated/agent-assisted setup guide
+- [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md) — Linux worker deployment notes
+- [tools/Install-VoiceIntegration.ps1](tools/Install-VoiceIntegration.ps1) — Windows setup helper
+- [tools/install-voice-integration.sh](tools/install-voice-integration.sh) — Linux setup helper
 
 ## Key Configuration
 | Key | Default | Description |
 |---|---|---|
 | `TwowVoiceIntegration.Enable` | `1` | Master switch for the module |
-| `TwowVoiceIntegration.ServerOffload.Enabled` | `1` | Enable server-side TTS/STT offload workers |
+| `TwowVoiceIntegration.AllowBotVoice` | `1` | Allow bot/NPC voice modes (`0` locks to Players Only) |
+| `TwowVoiceIntegration.BotsHearRadius` | `40` | Bot/NPC STT hearing radius in yards (`1.0..40.0`) |
+| `TwowVoiceIntegration.DailySpendCapUsd` | `0.0` | Daily cloud audio cap (fail closed at `0.0`) |
+| `TwowVoiceIntegration.AudioApiKey` | `env:TWOW_VOICE_OPENAI_AUDIO_API_KEY` | Env-var reference only (literal keys rejected) |
+| `TwowVoiceIntegration.ServerOffload.Enabled` | `1` | Enable server-side TTS/STT Opus offload |
+| `TwowVoiceIntegration.ServerOffload.TtsBackend` | `worker` | `worker` \| `cloud` \| `off` |
+| `TwowVoiceIntegration.ServerOffload.SttBackend` | `worker` | `worker` \| `cloud` \| `off` |
 | `TwowVoiceIntegration.ServerOffload.SttLanguage` | `en` | Primary Whisper STT language |
-| `TwowVoiceIntegration.ServerOffload.SttSecondaryLanguage` | `el` | Secondary language for Dual bilingual mode |
-| `TwowVoiceIntegration.ServerOffload.SttAllowAutoDetect` | `1` | Allow Dual/Auto language detection (`0` locks Primary) |
+| `TwowVoiceIntegration.ServerOffload.SttSecondaryLanguage` | `el` | Secondary language for bilingual `pair` mode |
+| `TwowVoiceIntegration.ServerOffload.SttAllowAutoDetect` | `1` | Allow `pair`/`auto` detection (`0` locks primary) |
 | `TwowVoiceIntegration.ServerOffload.SttModelVariant` | `base-q8_0` | Whisper GGML variant (`base-q8_0`, `small-q8_0`, `small.en`, etc.) |
-| `TwowVoiceIntegration.SpatialAudioEnabled` | `1` | Enable live distance attenuation and stereo pan |
-| `TwowVoiceIntegration.SpatialMinRangeYards` | `8` | Default full-volume distance (yards) |
-| `TwowVoiceIntegration.SpatialMaxRangeYards` | `40` | Default max audible distance (yards) |
-| `TwowVoiceIntegration.SpatialYellMaxRangeYards` | `90` | Hard cap / yell range (yards) |
+| `TwowVoiceIntegration.ServerOffload.AllowMultiVoice` | `1` | Allow overlapping per-listener TTS voices |
+| `TwowVoiceIntegration.SpatialAudioEnabled` | `1` | Enable distance attenuation and relative-bearing stereo pan |
+| `TwowVoiceIntegration.SpatialMinRangeYards` | `8` | Full-volume distance (yards) |
+| `TwowVoiceIntegration.SpatialMaxRangeYards` | `40` | Max audible distance (yards, clamped `8..100`) |
+| `TwowVoiceIntegration.SpatialYellMaxRangeYards` | `90` | Yell hearing range (yards, clamped `40..200`) |
 | `TwowVoiceIntegration.SpeakingIndicatorsEnabled` | `1` | Emit `V1|TALKER` / `V1|SPEAKING` metadata |
-| `TwowVoiceIntegration.AllowMultiVoice` | `1` | Allow overlapping bot/NPC replies |
 
-## Precedence & Live Reload
-- Server `.conf` settings are **never removed** — they provide defaults and hard safety caps.
-- Addon sliders apply per-player live overrides clamped inside server caps.
-- Global server config keys reload live with GM `.reload config`.
-
-## Compatibility
-- Targets **Turtle WoW 1.18.1 (build 7272)** on `Ildourol/core`, `TortoiseBots-extended`, and `mod-twow-azeroth-voices`.
-- Pairs with [`mod-twow-proximity-voice`](https://github.com/Ildourol/mod-twow-proximity-voice) for encrypted UDP media transport and the client addon.
+## License & Process Isolation
+- This module is compiled into GPL-2.0 `mangosd` and links only license-compatible dependencies (including BSD-3-Clause `libopus`, Windows system libraries, and OpenSSL/Threads on Linux).
+- GPL-3.0 TTS synthesis (`twow-voice-tts`) and MIT STT (`twow-voice-stt`) run exclusively as isolated subprocesses over local framed IPC pipes — **zero GPL-3.0 code is linked into `mangosd`**.

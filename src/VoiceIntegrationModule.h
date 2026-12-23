@@ -384,6 +384,8 @@ public:
                            std::uint64_t nowMs, VoiceLineMetadata* outAccepted = nullptr) {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_config.tapEnabled || recipientGuid == 0) return false;
+        // Defensive guard: never tap a player's own outgoing chat echo as TTS.
+        if (recipientGuid != 0 && line.senderGuid != 0 && recipientGuid == line.senderGuid) return false;
 
         // LANG_ADDON is filtered in the core adapter before this call as a hard loop guard.
         if (line.scope < SpeechScope::Say || line.scope > SpeechScope::World) return false;
@@ -989,7 +991,7 @@ private:
     std::uint32_t m_spatialUpdateMs = 250u;
     bool m_spatialIncludeParty = false;
     bool m_speakingIndicatorsEnabled = true;
-    std::uint32_t m_maxConcurrentVoices = 4u;
+    std::uint32_t m_maxConcurrentVoices = 8u;
 
     std::shared_ptr<CloudAudioAdapter> m_cloud;
     std::shared_ptr<ServerAudioPipeline> m_serverAudio;

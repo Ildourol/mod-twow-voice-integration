@@ -279,8 +279,10 @@ ModuleRuntimeConfig LoadModuleConfig() {
     if (offload.maxUtteranceSec == 0) offload.maxUtteranceSec = kMaxUtteranceSeconds;
     offload.allowMultiVoice = sConfig.GetBoolDefault(
         "TwowVoiceIntegration.ServerOffload.AllowMultiVoice", true);
+    offload.maxTtsQueue = static_cast<std::size_t>(
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxTtsQueue", 64, 8, 256));
     offload.maxConcurrentVoices = static_cast<std::uint32_t>(
-        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices", 4, 1, 8));
+        ClampConfigInt("TwowVoiceIntegration.ServerOffload.MaxConcurrentVoices", 8, 1, 8));
     offload.multiVoiceSynthWorkers = static_cast<std::uint32_t>(
         ClampConfigInt("TwowVoiceIntegration.ServerOffload.MultiVoiceSynthWorkers", 2, 1, 4));
     offload.debugLogging = cfg.debugLogging;
@@ -739,6 +741,9 @@ public:
             } else {
                 packet >> senderGuid;
             }
+
+            // Never tap the player's own outgoing chat echo into TTS.
+            if (senderGuid == session->GetPlayer()->GetObjectGuid()) return true;
 
             uint32 textLen = 0;
             packet >> textLen;
@@ -1465,16 +1470,27 @@ void VoiceIntegrationModule::TrackSpatialTtsLocked(
             perListener.erase(victim);
         }
     }
-    SpatialTrackedSpeaker tracked;
-    tracked.speakerGuid = speakerGuid;
-    tracked.isYell = isYell;
-    tracked.lastDistYards = -1.0f;
-    tracked.lastBearingRad = 0.0f;
-    tracked.lastSentMs = 0;
     const std::uint64_t estSpeechMs = std::min<std::uint64_t>(
         static_cast<std::uint64_t>(text.size()) * 70ULL, 20000ULL);
-    tracked.expiresAtMs = nowMs + kSpatialTtsTailMs + estSpeechMs;
-    perListener[routeId] = tracked;
+    const std::uint64_t newExpiresAtMs = nowMs + kSpatialTtsTailMs + estSpeechMs;
+    std::unordered_map<std::uint64_t, SpatialTrackedSpeaker>::iterator existingIt =
+        perListener.find(routeId);
+    if (existingIt != perListener.end()) {
+        SpatialTrackedSpeaker& existing = existingIt->second;
+        existing.speakerGuid = speakerGuid;
+        existing.isYell = isYell;
+        existing.expiresAtMs = std::max(existing.expiresAtMs, newExpiresAtMs);
+        // Preserve talkerMetaSent, speakerName, lastSentMs, lastDistYards, lastBearingRad.
+    } else {
+        SpatialTrackedSpeaker tracked;
+        tracked.speakerGuid = speakerGuid;
+        tracked.isYell = isYell;
+        tracked.lastDistYards = -1.0f;
+        tracked.lastBearingRad = 0.0f;
+        tracked.lastSentMs = 0;
+        tracked.expiresAtMs = newExpiresAtMs;
+        perListener[routeId] = tracked;
+    }
 }
 
 void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
@@ -1483,6 +1499,8 @@ void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
         std::string frame;
     };
     std::vector<PendingSpatialFrame> out;
+    std::vector<std::pair<std::uint64_t, std::uint64_t> > expiredCandidates;
+    std::shared_ptr<ServerAudioPipeline> offload;
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         if (m_spatialUpdateMs != 0 && m_lastSpatialUpdateMs != 0 &&
@@ -1492,6 +1510,7 @@ void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
         }
         m_lastSpatialUpdateMs = nowMs;
         if (m_activeSpatialSpeakers.empty()) return;
+        offload = m_serverAudio;
         if (!m_spatialAudioEnabled) {
             for (std::unordered_map<std::uint64_t,
                      std::unordered_map<std::uint64_t, SpatialTrackedSpeaker> >::const_iterator lit =
@@ -1571,6 +1590,12 @@ void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
                 float nextBearing = tracked.lastBearingRad;
                 std::string frame;
                 if (nowMs >= tracked.expiresAtMs) {
+                    if (offload) {
+                        // Defer active/recent stream check until m_stateMutex is released.
+                        expiredCandidates.push_back(std::make_pair(listenerGuid, routeId));
+                        ++rit;
+                        continue;
+                    }
                     drop = true;
                 } else {
                     bool speakerOk = false;
@@ -1620,7 +1645,8 @@ void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
                                 double t = distYd / yellMaxRange;
                                 if (t < 0.0) t = 0.0;
                                 if (t > 1.0) t = 1.0;
-                                distYd = minRange + t * (maxRange - minRange);
+                                const double yellFloorMax = std::max(minRange, maxRange - 2.0);
+                                distYd = minRange + t * (yellFloorMax - minRange);
                             }
                             if (distYd < 0.0) distYd = 0.0;
                             if (distYd > 100.0) distYd = 100.0;
@@ -1688,6 +1714,54 @@ void VoiceIntegrationModule::UpdateSpatialTtsState(std::uint64_t nowMs) {
                 ++lit;
             }
         }
+        }
+    }
+    if (!expiredCandidates.empty() && offload) {
+        static const std::uint64_t kSpatialActiveGraceMs = 4000ULL;
+        std::vector<std::pair<std::uint64_t, std::uint64_t> > keepAlive;
+        std::vector<std::pair<std::uint64_t, std::uint64_t> > toDrop;
+        keepAlive.reserve(expiredCandidates.size());
+        toDrop.reserve(expiredCandidates.size());
+        for (std::size_t i = 0; i < expiredCandidates.size(); ++i) {
+            const std::uint64_t listenerGuid = expiredCandidates[i].first;
+            const std::uint64_t routeId = expiredCandidates[i].second;
+            if (offload->HasActiveOrRecentStream(listenerGuid, routeId, nowMs, kSpatialActiveGraceMs)) {
+                keepAlive.push_back(expiredCandidates[i]);
+            } else {
+                toDrop.push_back(expiredCandidates[i]);
+            }
+        }
+        if (!keepAlive.empty() || !toDrop.empty()) {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            for (std::size_t i = 0; i < keepAlive.size(); ++i) {
+                std::unordered_map<std::uint64_t,
+                    std::unordered_map<std::uint64_t, SpatialTrackedSpeaker> >::iterator lit =
+                        m_activeSpatialSpeakers.find(keepAlive[i].first);
+                if (lit == m_activeSpatialSpeakers.end()) continue;
+                std::unordered_map<std::uint64_t, SpatialTrackedSpeaker>::iterator rit =
+                    lit->second.find(keepAlive[i].second);
+                if (rit == lit->second.end()) continue;
+                rit->second.expiresAtMs = std::max(rit->second.expiresAtMs, nowMs + kSpatialActiveGraceMs);
+            }
+            for (std::size_t i = 0; i < toDrop.size(); ++i) {
+                std::unordered_map<std::uint64_t,
+                    std::unordered_map<std::uint64_t, SpatialTrackedSpeaker> >::iterator lit =
+                        m_activeSpatialSpeakers.find(toDrop[i].first);
+                if (lit == m_activeSpatialSpeakers.end()) continue;
+                std::unordered_map<std::uint64_t, SpatialTrackedSpeaker>::iterator rit =
+                    lit->second.find(toDrop[i].second);
+                if (rit == lit->second.end()) continue;
+                // Re-check deadline in case a new utterance extended it while unlocked.
+                if (nowMs < rit->second.expiresAtMs) continue;
+                PendingSpatialFrame pf;
+                pf.listenerGuid = toDrop[i].first;
+                pf.frame = FormatSpatialDropFrame(toDrop[i].second);
+                out.push_back(pf);
+                lit->second.erase(rit);
+                if (lit->second.empty()) {
+                    m_activeSpatialSpeakers.erase(lit);
+                }
+            }
         }
     }
     for (std::size_t i = 0; i < out.size(); ++i) {

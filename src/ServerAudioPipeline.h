@@ -122,7 +122,7 @@ struct ServerOffloadConfig {
 
     std::uint32_t opusBitrateBps = 28000;
     std::uint32_t maxUtteranceSec = kMaxUtteranceSeconds;
-    std::size_t maxTtsQueue = 32;
+    std::size_t maxTtsQueue = 64;
     std::size_t maxSttQueue = 16;
     std::size_t maxTtsCacheEntries = 128;
     std::size_t maxTtsCacheBytes = 8u * 1024u * 1024u;
@@ -130,7 +130,7 @@ struct ServerOffloadConfig {
 
     // Multi-voice TTS worker pool & concurrent pacer streams (clamped at use).
     bool allowMultiVoice = true;
-    std::uint32_t maxConcurrentVoices = 4u;   // clamped to 1..8 active streams per listener
+    std::uint32_t maxConcurrentVoices = 8u;   // clamped to 1..8 active streams per listener
     std::uint32_t multiVoiceSynthWorkers = 2u; // clamped to 1..4 isolated TTS worker subprocesses
 };
 
@@ -194,6 +194,13 @@ public:
                          bool isEndOfUtterance);
 
     void CancelForPlayer(std::uint64_t playerGuid);
+    // Returns true if the listener/route currently has queued pacer frames or sent one within
+    // graceMs. Internally uses steady_clock so callers passing wall-clock nowMs cannot suffer
+    // epoch mismatch.
+    bool HasActiveOrRecentStream(std::uint64_t listenerGuid,
+                                 std::uint64_t spatialRouteId,
+                                 std::uint64_t nowMs,
+                                 std::uint64_t graceMs) const;
     void SetPlayerSttLangMode(std::uint64_t playerGuid, std::uint8_t mode);
     void ClearPlayerSttLangMode(std::uint64_t playerGuid);
     std::uint8_t GetPlayerSttLangMode(std::uint64_t playerGuid) const;

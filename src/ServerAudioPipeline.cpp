@@ -577,10 +577,34 @@ struct ServerAudioPipeline::Impl {
     std::unordered_map<std::string, CachedTtsOpus> cacheMap;
     std::size_t cacheBytes = 0;
 
-    std::mutex pacerMutex;
+    mutable std::mutex pacerMutex;
     std::condition_variable pacerCv;
     std::unordered_map<PacerStreamKey, ListenerPacerEntry, PacerStreamKeyHash> pacers;
+    std::unordered_map<PacerStreamKey, std::uint64_t, PacerStreamKeyHash> pacerLastSentMs;
+    std::uint64_t lastSentSweepMs = 0;
     std::uint64_t pacerSequence = 0;
+    std::uint64_t nonResetSendDropCount = 0;
+
+    static const std::uint64_t kPacerLastSentTtlMs = 60000ULL;
+    static const std::uint64_t kPacerLastSentSweepIntervalMs = 5000ULL;
+
+    void SweepExpiredLastSentLocked(std::uint64_t steadyNow) {
+        if (pacerLastSentMs.empty()) return;
+        if (lastSentSweepMs != 0 && steadyNow >= lastSentSweepMs &&
+            (steadyNow - lastSentSweepMs) < kPacerLastSentSweepIntervalMs) {
+            return;
+        }
+        lastSentSweepMs = steadyNow;
+        for (std::unordered_map<PacerStreamKey, std::uint64_t,
+                                PacerStreamKeyHash>::iterator it = pacerLastSentMs.begin();
+             it != pacerLastSentMs.end();) {
+            if (steadyNow < it->second || (steadyNow - it->second) >= kPacerLastSentTtlMs) {
+                it = pacerLastSentMs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 
     std::mutex sttCaptureMutex;
     std::unordered_map<std::uint64_t, std::vector<std::vector<std::uint8_t> > > activeSttBuffers;
@@ -654,7 +678,8 @@ struct ServerAudioPipeline::Impl {
             ? static_cast<std::uint16_t>(RELAY_FLAG_SPATIAL_HINT)
             : static_cast<std::uint16_t>(RELAY_FLAG_NONE);
 
-        // Build framed payloads once per utterance; every listener gets an identical copy.
+        // Build framed payloads once per utterance; RELAY_FLAG_TTS_RESET is decided per listener
+        // under pacerMutex so back-to-back utterances append cleanly without wiping active audio.
         std::vector<ListenerPacerEntry::QueuedFrame> prepared;
         prepared.reserve(frames.size());
         for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -670,9 +695,6 @@ struct ServerAudioPipeline::Impl {
                 f.opus = opus;
             }
             f.flags = baseFlags;
-            if (prepared.empty()) {
-                f.flags = static_cast<std::uint16_t>(f.flags | RELAY_FLAG_TTS_RESET);
-            }
             prepared.push_back(std::move(f));
         }
         if (prepared.empty()) return;
@@ -682,6 +704,7 @@ struct ServerAudioPipeline::Impl {
             ? static_cast<std::size_t>(ClampU32(config.maxConcurrentVoices, 1u, 8u))
             : 1u;
         const std::uint64_t now = SteadyMs();
+        std::vector<std::string> debugLogs;
         {
             std::lock_guard<std::mutex> lock(pacerMutex);
             for (std::size_t g = 0; g < listenerGuids.size(); ++g) {
@@ -693,6 +716,7 @@ struct ServerAudioPipeline::Impl {
                 key.spatialRouteId = spatialRouteId;
 
                 std::size_t listenerStreams = 0;
+                bool hadOldEntries = false;
                 for (std::unordered_map<PacerStreamKey, ListenerPacerEntry,
                                         PacerStreamKeyHash>::iterator it = pacers.begin();
                      it != pacers.end();) {
@@ -702,8 +726,17 @@ struct ServerAudioPipeline::Impl {
                     }
                     if (!allowMulti) {
                         // Legacy single-voice: drop any older queued stream for this listener,
-                        // except an existing entry for the same route (append + TTS_RESET).
+                        // except an existing entry for the same route.
                         if (!(it->first == key)) {
+                            hadOldEntries = true;
+                            if (config.debugLogging) {
+                                debugLogs.push_back(
+                                    "Single-voice preempted stream listener=" +
+                                    std::to_string(static_cast<unsigned long long>(guid)) +
+                                    " evictedRoute=" +
+                                    std::to_string(static_cast<unsigned long long>(it->first.spatialRouteId)) +
+                                    " queuedFrames=" + std::to_string(it->second.queue.size()));
+                            }
                             it = pacers.erase(it);
                             continue;
                         }
@@ -730,6 +763,15 @@ struct ServerAudioPipeline::Impl {
                             }
                         }
                         if (victim == pacers.end()) break;
+                        if (config.debugLogging) {
+                            debugLogs.push_back(
+                                "Evicted oldest active stream listener=" +
+                                std::to_string(static_cast<unsigned long long>(guid)) +
+                                " evictedRoute=" +
+                                std::to_string(static_cast<unsigned long long>(victim->first.spatialRouteId)) +
+                                " queuedFrames=" + std::to_string(victim->second.queue.size()) +
+                                " maxStreams=" + std::to_string(maxStreams));
+                        }
                         pacers.erase(victim);
                         --listenerStreams;
                     }
@@ -740,13 +782,29 @@ struct ServerAudioPipeline::Impl {
                     entry.createdSequence = ++pacerSequence;
                 }
                 if (entry.queue.size() > 1500u) {
+                    if (config.debugLogging) {
+                        debugLogs.push_back(
+                            "Pacer queue overflow (>1500 frames) clearing listener=" +
+                            std::to_string(static_cast<unsigned long long>(guid)) +
+                            " route=" +
+                            std::to_string(static_cast<unsigned long long>(spatialRouteId)) +
+                            " droppedFrames=" + std::to_string(entry.queue.size()));
+                    }
                     entry.queue.clear(); // bound per-stream backlog to 30 s
                 }
+                const bool resetFirst = entry.queue.empty() || (!allowMulti && hadOldEntries);
                 if (entry.nextSendMs < now) entry.nextSendMs = now;
                 for (std::size_t i = 0; i < prepared.size(); ++i) {
-                    entry.queue.push_back(prepared[i]);
+                    ListenerPacerEntry::QueuedFrame f = prepared[i];
+                    if (i == 0 && resetFirst) {
+                        f.flags = static_cast<std::uint16_t>(f.flags | RELAY_FLAG_TTS_RESET);
+                    }
+                    entry.queue.push_back(std::move(f));
                 }
             }
+        }
+        for (std::size_t i = 0; i < debugLogs.size(); ++i) {
+            LogDebug(debugLogs[i]);
         }
         pacerCv.notify_one();
     }
@@ -875,12 +933,19 @@ struct ServerAudioPipeline::Impl {
             speak.text = req.text;
             std::vector<std::uint8_t> speakBytes;
             if (!worker::EncodeSpeakPayload(speak, speakBytes)) {
+                LogDebug("TTS EncodeSpeakPayload failed msgId=" + req.msgId +
+                         " voiceKey=" + req.voiceKey +
+                         " textBytes=" + std::to_string(req.text.size()));
                 continue;
             }
             const std::uint32_t jobId = NextNonZeroJobIdAtomic(nextTtsJobId);
             if (!worker.WriteFrame(ipc::FrameType::Speak, jobId,
                                    speakBytes.empty() ? nullptr : speakBytes.data(),
                                    static_cast<std::uint32_t>(speakBytes.size()))) {
+                LogDebug("TTS worker[" + std::to_string(workerIndex) +
+                         "] WriteFrame failed jobId=" + std::to_string(jobId) +
+                         "; stopping worker for restart.");
+                worker.Stop();
                 continue;
             }
 
@@ -888,7 +953,13 @@ struct ServerAudioPipeline::Impl {
             pcmAll.reserve(24000u * 4u);
             worker::WorkerFrame resp;
             bool jobCompletedOk = false;
-            while (!stopRequested.load() && worker.ReadFrame(resp)) {
+            bool gotEndOfJob = false;
+            bool readFailed = false;
+            while (!stopRequested.load()) {
+                if (!worker.ReadFrame(resp)) {
+                    readFailed = !stopRequested.load();
+                    break;
+                }
                 if (resp.jobId != jobId) continue;
                 if (resp.type == ipc::FrameType::AudioPcm24k) {
                     const std::size_t samples = resp.payload.size() / sizeof(std::int16_t);
@@ -899,6 +970,7 @@ struct ServerAudioPipeline::Impl {
                                     samples * sizeof(std::int16_t));
                     }
                 } else if (resp.type == ipc::FrameType::EndOfJob) {
+                    gotEndOfJob = true;
                     ipc::JobEndStatus endStatus = ipc::JobEndStatus::Error;
                     if (!worker::DecodeEndPayload(resp.payload, endStatus)) {
                         LogDebug("TTS worker EndOfJob malformed jobId=" + std::to_string(jobId));
@@ -913,6 +985,13 @@ struct ServerAudioPipeline::Impl {
                     const std::string errMsg(resp.payload.begin(), resp.payload.end());
                     LogDebug("TTS worker Fatal jobId=" + std::to_string(jobId) + ": " + errMsg);
                 }
+            }
+            if (readFailed || (!gotEndOfJob && !stopRequested.load())) {
+                LogDebug("TTS worker[" + std::to_string(workerIndex) +
+                         "] ReadFrame failed/EOF before EndOfJob jobId=" + std::to_string(jobId) +
+                         "; stopping worker for restart.");
+                worker.Stop();
+                continue;
             }
 
             if (!jobCompletedOk || pcmAll.empty()) continue;
@@ -929,6 +1008,10 @@ struct ServerAudioPipeline::Impl {
                     PutCacheLocked(cKey, opusFrames);
                 }
                 EnqueueOpusFrames(opusFrames, req.listenerGuids, req.spatialRouteId);
+            } else {
+                LogDebug("TTS EncodePcm24kToOpusFramesLimited failed msgId=" + req.msgId +
+                         " samples=" + std::to_string(pcmAll.size()) +
+                         " maxOpusBytes=" + std::to_string(maxOpusBytes));
             }
         }
         worker.Stop();
@@ -941,6 +1024,7 @@ struct ServerAudioPipeline::Impl {
             std::uint64_t nextWakeMs = now + 50ULL;
             {
                 std::unique_lock<std::mutex> lock(pacerMutex);
+                SweepExpiredLastSentLocked(now);
                 if (pacers.empty()) {
                     pacerCv.wait_for(lock, std::chrono::milliseconds(50));
                     continue;
@@ -953,7 +1037,7 @@ struct ServerAudioPipeline::Impl {
                         it = pacers.erase(it);
                         continue;
                     }
-                    while (!entry.queue.empty() && entry.nextSendMs <= now && due.size() < 256u) {
+                    while (!entry.queue.empty() && entry.nextSendMs <= now && due.size() < 1024u) {
                         due.push_back(std::make_pair(it->first, std::move(entry.queue.front())));
                         entry.queue.pop_front();
                         entry.nextSendMs += kOpusFrameMs;
@@ -967,12 +1051,33 @@ struct ServerAudioPipeline::Impl {
                     ++it;
                 }
             }
+            std::vector<PacerStreamKey> sentOkKeys;
+            sentOkKeys.reserve(due.size());
             for (std::size_t i = 0; i < due.size(); ++i) {
                 const bool txOk = ServerAudioBus::Instance().SendServerTtsOpus(
                     due[i].first.listenerGuid, due[i].second.flags,
                     due[i].second.opus.data(), due[i].second.opus.size());
-                if (!txOk && (due[i].second.flags & RELAY_FLAG_TTS_RESET) != 0u) {
-                    LogDebug("SendServerTtsOpus dropped first frame (listener route unbound/not opted in or missing mediaKey).");
+                if (txOk) {
+                    sentOkKeys.push_back(due[i].first);
+                } else if ((due[i].second.flags & RELAY_FLAG_TTS_RESET) != 0u) {
+                    LogDebug("SendServerTtsOpus dropped first frame (listener route unbound/not opted in or missing mediaKey) listener=" +
+                             std::to_string(static_cast<unsigned long long>(due[i].first.listenerGuid)) +
+                             " route=" + std::to_string(static_cast<unsigned long long>(due[i].first.spatialRouteId)));
+                } else {
+                    ++nonResetSendDropCount;
+                    if (nonResetSendDropCount == 1u || (nonResetSendDropCount % 50u) == 0u) {
+                        LogDebug("SendServerTtsOpus dropped non-reset frame count=" +
+                                 std::to_string(static_cast<unsigned long long>(nonResetSendDropCount)) +
+                                 " listener=" + std::to_string(static_cast<unsigned long long>(due[i].first.listenerGuid)) +
+                                 " route=" + std::to_string(static_cast<unsigned long long>(due[i].first.spatialRouteId)));
+                    }
+                }
+            }
+            if (!sentOkKeys.empty()) {
+                const std::uint64_t sentMs = SteadyMs();
+                std::lock_guard<std::mutex> lock(pacerMutex);
+                for (std::size_t i = 0; i < sentOkKeys.size(); ++i) {
+                    pacerLastSentMs[sentOkKeys[i]] = sentMs;
                 }
             }
             const std::uint64_t after = SteadyMs();
@@ -1264,6 +1369,9 @@ void ServerAudioPipeline::Stop() {
     {
         std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
         m_impl->pacers.clear();
+        m_impl->pacerLastSentMs.clear();
+        m_impl->lastSentSweepMs = 0;
+        m_impl->nonResetSendDropCount = 0;
     }
     {
         std::lock_guard<std::mutex> lock(m_impl->sttCaptureMutex);
@@ -1304,11 +1412,23 @@ bool ServerAudioPipeline::SubmitTtsLine(const ServerTtsJobRequest& request) {
         m_impl->EnqueueOpusFrames(cached, request.listenerGuids, request.spatialRouteId);
         return true;
     }
-    std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
-    if (m_impl->ttsJobs.size() >= m_impl->config.maxTtsQueue) {
-        m_impl->ttsJobs.pop_front();
+    bool droppedOldest = false;
+    std::string droppedMsgId;
+    std::size_t maxQueueSnapshot = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
+        maxQueueSnapshot = m_impl->config.maxTtsQueue;
+        if (m_impl->ttsJobs.size() >= m_impl->config.maxTtsQueue) {
+            droppedMsgId = m_impl->ttsJobs.front().msgId;
+            m_impl->ttsJobs.pop_front();
+            droppedOldest = true;
+        }
+        m_impl->ttsJobs.push_back(request);
     }
-    m_impl->ttsJobs.push_back(request);
+    if (droppedOldest) {
+        m_impl->LogDebug("TTS job queue full (max=" + std::to_string(maxQueueSnapshot) +
+                         "); dropped oldest job msgId=" + droppedMsgId);
+    }
     m_impl->ttsQueueCv.notify_one();
     return true;
 }
@@ -1330,6 +1450,9 @@ bool ServerAudioPipeline::EnqueuePcm24kForListeners(const std::string& cacheKey,
     if (!EncodePcm24kToOpusFramesLimited(pcm24k, sampleCount, m_impl->config.opusBitrateBps,
                                          maxOpusBytes, opusFrames) ||
         opusFrames.empty()) {
+        m_impl->LogDebug("EnqueuePcm24kForListeners: EncodePcm24kToOpusFramesLimited failed samples=" +
+                         std::to_string(sampleCount) +
+                         " maxOpusBytes=" + std::to_string(maxOpusBytes));
         return false;
     }
     if (cacheEligible && !cacheKey.empty()) {
@@ -1391,6 +1514,15 @@ void ServerAudioPipeline::CancelForPlayer(std::uint64_t playerGuid) {
                 ++it;
             }
         }
+        for (std::unordered_map<PacerStreamKey, std::uint64_t,
+                                PacerStreamKeyHash>::iterator it = m_impl->pacerLastSentMs.begin();
+             it != m_impl->pacerLastSentMs.end();) {
+            if (it->first.listenerGuid == playerGuid) {
+                it = m_impl->pacerLastSentMs.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     {
         std::lock_guard<std::mutex> lock(m_impl->sttCaptureMutex);
@@ -1416,6 +1548,31 @@ void ServerAudioPipeline::CancelForPlayer(std::uint64_t playerGuid) {
         }
         m_impl->completedStt.swap(kept);
     }
+}
+
+bool ServerAudioPipeline::HasActiveOrRecentStream(std::uint64_t listenerGuid,
+                                                  std::uint64_t spatialRouteId,
+                                                  std::uint64_t /*nowMs*/,
+                                                  std::uint64_t graceMs) const {
+    if (listenerGuid == 0) return false;
+    PacerStreamKey key;
+    key.listenerGuid = listenerGuid;
+    key.spatialRouteId = spatialRouteId;
+    // Compare against SteadyMs() rather than caller wall-clock nowMs to avoid epoch mismatch.
+    const std::uint64_t steadyNow = SteadyMs();
+    std::lock_guard<std::mutex> lock(m_impl->pacerMutex);
+    std::unordered_map<PacerStreamKey, Impl::ListenerPacerEntry,
+                       PacerStreamKeyHash>::const_iterator qIt = m_impl->pacers.find(key);
+    if (qIt != m_impl->pacers.end() && !qIt->second.queue.empty()) {
+        return true;
+    }
+    std::unordered_map<PacerStreamKey, std::uint64_t,
+                       PacerStreamKeyHash>::const_iterator sIt = m_impl->pacerLastSentMs.find(key);
+    if (sIt != m_impl->pacerLastSentMs.end() &&
+        steadyNow >= sIt->second && (steadyNow - sIt->second) < graceMs) {
+        return true;
+    }
+    return false;
 }
 
 void ServerAudioPipeline::SetPlayerSttLangMode(std::uint64_t playerGuid, std::uint8_t mode) {

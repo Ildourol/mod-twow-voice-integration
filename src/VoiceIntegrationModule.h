@@ -945,7 +945,9 @@ private:
     std::unordered_map<std::uint64_t, std::uint64_t> m_sessionEpochs;
     std::unordered_map<std::uint64_t, std::uint32_t> m_playerAccounts;
     std::unordered_map<std::uint32_t, AccountConsentState> m_accountConsent;
-    std::unordered_map<std::uint64_t, std::uint64_t> m_controlLastMs;
+    // Per-player, per-control-frame-type last-seen timestamp (ms) so login bursts
+    // (HELLO/VOICE_PREFS/STT_LANG/PARTY_VOICE/SELF_VOICE/VOICE_MODE) never drop each other.
+    std::unordered_map<std::uint64_t, std::unordered_map<std::string, std::uint64_t> > m_controlLastMs;
     std::uint64_t m_nextSessionEpoch;
     std::uint64_t m_nextNonce;
     std::function<void(const CloudAudioResult&)> m_cloudResultHandler;

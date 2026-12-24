@@ -3228,8 +3228,9 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
         const bool submitted = offload->SubmitTtsLine(req);
         if (m_debugLogging) {
             sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
-                     "[mod-twow-voice-integration][DBG] SubmitTtsLine msgId=%s recipient=%llu voiceKey=%s textBytes=%u ok=%d",
+                     "[mod-twow-voice-integration][DBG] SubmitTtsLine msgId=%s scope=%u recipient=%llu voiceKey=%s textBytes=%u ok=%d",
                      req.msgId.c_str(),
+                     static_cast<unsigned>(acceptedMeta.scope),
                      static_cast<unsigned long long>(recipientGuid),
                      req.voiceKey.c_str(),
                      static_cast<unsigned>(req.text.size()),
@@ -3303,16 +3304,6 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
     }
 
     const std::uint64_t nowMs = NowEpochMs();
-    {
-        std::lock_guard<std::mutex> lock(m_stateMutex);
-        std::unordered_map<std::uint64_t, std::uint64_t>::iterator it = m_controlLastMs.find(playerGuid);
-        if (it != m_controlLastMs.end() && nowMs >= it->second &&
-            (nowMs - it->second) < 50) {
-            return false;
-        }
-        m_controlLastMs[playerGuid] = nowMs;
-    }
-
     std::string normalizedFrame = frame;
     if (normalizedFrame.compare(0, 3, "V1~") == 0 &&
         normalizedFrame.find('|') == std::string::npos) {
@@ -3320,6 +3311,33 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
             if (normalizedFrame[i] == '~') normalizedFrame[i] = '|';
         }
     }
+
+    std::vector<std::string> parts;
+    const bool splitOk = SplitRawPipeFields(normalizedFrame, parts, 8) && parts.size() >= 3 && parts[0] == "V1";
+    const std::string rateKey = splitOk ? parts[1] : std::string("__raw__");
+    bool rateLimited = false;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        std::unordered_map<std::string, std::uint64_t>& perType = m_controlLastMs[playerGuid];
+        std::unordered_map<std::string, std::uint64_t>::iterator it = perType.find(rateKey);
+        if (it != perType.end() && nowMs >= it->second && (nowMs - it->second) < 50) {
+            rateLimited = true;
+        } else if (it == perType.end() && perType.size() >= 16u) {
+            rateLimited = true;
+        } else {
+            perType[rateKey] = nowMs;
+        }
+    }
+    if (rateLimited) {
+        if (m_debugLogging) {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[mod-twow-voice-integration][DBG] Control frame rate-limited guid=%llu type=%s",
+                     static_cast<unsigned long long>(playerGuid),
+                     rateKey.c_str());
+        }
+        return false;
+    }
+
     if (m_debugLogging) {
         sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
                  "[mod-twow-voice-integration][DBG] Control frame from guid=%llu: %s",
@@ -3327,8 +3345,7 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
                  normalizedFrame.c_str());
     }
 
-    std::vector<std::string> parts;
-    if (!SplitRawPipeFields(normalizedFrame, parts, 8) || parts.size() < 3) {
+    if (!splitOk) {
         if (m_debugLogging) {
             sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
                      "[mod-twow-voice-integration][DBG] Control frame split rejected guid=%llu.",
@@ -3336,7 +3353,6 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
         }
         return false;
     }
-    if (parts[0] != "V1") return false;
 
     if (parts[1] == "HELLO") {
         if (parts.size() != 6) return false;

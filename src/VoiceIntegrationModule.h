@@ -783,7 +783,6 @@ public:
     bool IsCommandModeEnabled() const;
     bool IsWorldChatAudioEnabled() const;
     bool IsSpeechScopeEnabled(SpeechScope scope) const;
-    bool IsSpeechScopeEnabledForListener(SpeechScope scope, std::uint64_t listenerGuid) const;
     bool IsSttAutoAllChannelsEnabled() const;
     bool IsSelfVoiceEnabledForListener(std::uint64_t listenerGuid) const;
 
@@ -899,8 +898,6 @@ private:
     void RefreshOnlinePlayersPolicy(bool sendCaps, bool sendOverrideCancel);
     std::uint32_t ComputePolicyFlagsLocked(bool accountOptIn) const;
     bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
-    bool IsPartyPttBypassActiveLocked(std::uint64_t listenerGuid, std::uint64_t nowMs) const;
-    bool IsPartyVoiceEffectivelyEnabledForListenerLocked(std::uint64_t listenerGuid, std::uint64_t nowMs) const;
     bool IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     bool IsSpeechScopeEnabledForListenerLocked(SpeechScope scope, std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
@@ -978,7 +975,6 @@ private:
     std::unordered_map<std::uint64_t, PlayerVoicePrefs> m_playerVoicePrefs;
     std::unordered_map<std::uint64_t, std::uint8_t> m_playerSttLangModes;
     std::unordered_map<std::uint64_t, bool> m_playerPartyVoiceEnabled;
-    std::unordered_map<std::uint64_t, std::uint64_t> m_partyPttBypassUntilMs;
     std::unordered_map<std::uint64_t, bool> m_playerSelfVoiceEnabled;
     std::unordered_map<std::string, PendingSoundOnlyTransaction> m_pendingSoundOnly;
     std::uint64_t m_nextSoundOnlyMsgSeq = 0;

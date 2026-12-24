@@ -741,8 +741,7 @@ public:
 
             VoiceIntegrationModule& module = VoiceIntegrationModule::Instance();
             if (!module.IsEnabled()) return true;
-            const std::uint64_t listenerGuid = session->GetPlayer()->GetObjectGuid().GetRawValue();
-            if (!module.IsSpeechScopeEnabledForListener(scope, listenerGuid)) return true;
+            if (!module.IsSpeechScopeEnabled(scope)) return true;
 
             WorldPacket packet(original);
             packet.rpos(5u);
@@ -880,7 +879,6 @@ VoiceIntegrationModule::~VoiceIntegrationModule() {
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
-        m_partyPttBypassUntilMs.clear();
         m_playerSelfVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
@@ -936,19 +934,12 @@ bool VoiceIntegrationModule::IsSpeechScopeEnabled(SpeechScope scope) const {
     }
 }
 
-bool VoiceIntegrationModule::IsSpeechScopeEnabledForListener(SpeechScope scope,
-                                                               std::uint64_t listenerGuid) const {
-    std::lock_guard<std::mutex> lock(m_stateMutex);
-    return IsSpeechScopeEnabledForListenerLocked(scope, listenerGuid);
-}
-
 bool VoiceIntegrationModule::IsSpeechScopeEnabledForListenerLocked(SpeechScope scope,
                                                                    std::uint64_t listenerGuid) const {
     if (!m_enabled) return false;
     switch (scope) {
         case SpeechScope::Say:     return m_sayVoiceEnabled;
-        case SpeechScope::Party:
-            return IsPartyVoiceEffectivelyEnabledForListenerLocked(listenerGuid, NowEpochMs());
+        case SpeechScope::Party:   return IsPartyVoiceEnabledForListenerLocked(listenerGuid);
         case SpeechScope::Yell:    return m_yellVoiceEnabled;
         case SpeechScope::Whisper: return m_whisperVoiceEnabled;
         case SpeechScope::Raid:    return m_raidVoiceEnabled;
@@ -1091,19 +1082,6 @@ bool VoiceIntegrationModule::IsPartyVoiceEnabledForListenerLocked(std::uint64_t 
     return true;
 }
 
-bool VoiceIntegrationModule::IsPartyPttBypassActiveLocked(std::uint64_t listenerGuid,
-                                                          std::uint64_t nowMs) const {
-    std::unordered_map<std::uint64_t, std::uint64_t>::const_iterator it =
-        m_partyPttBypassUntilMs.find(listenerGuid);
-    return it != m_partyPttBypassUntilMs.end() && it->second > nowMs;
-}
-
-bool VoiceIntegrationModule::IsPartyVoiceEffectivelyEnabledForListenerLocked(std::uint64_t listenerGuid,
-                                                                             std::uint64_t nowMs) const {
-    return IsPartyVoiceEnabledForListenerLocked(listenerGuid) ||
-           IsPartyPttBypassActiveLocked(listenerGuid, nowMs);
-}
-
 bool VoiceIntegrationModule::IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const {
     if (!m_selfVoiceEnabled) return false;
     std::unordered_map<std::uint64_t, bool>::const_iterator it =
@@ -1118,15 +1096,24 @@ bool VoiceIntegrationModule::IsSelfVoiceEnabledForListener(std::uint64_t listene
 }
 
 bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientEvent& evt) {
-    // hideBotChat / sound-only replies apply ONLY to spoken proximity-voice transcripts.
-    // Normal typed chat replies must always remain visible in chat.
+    // Only handle direct replies to spoken proximity-voice transcripts.
+    // Normal typed chat replies must always remain visible in chat and obey scope toggles.
     if (!evt.voiceTranscript) return false;
     if (evt.intendedRecipientGuid == 0 || evt.text.empty()) return false;
     if (evt.scope > static_cast<std::uint8_t>(SpeechScope::World)) return false;
     const SpeechScope scope = static_cast<SpeechScope>(evt.scope);
+    bool partyReplyBypass = false;
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
-        if (!IsSpeechScopeEnabledForListenerLocked(scope, evt.intendedRecipientGuid)) {
+        if (scope == SpeechScope::Party) {
+            if (!m_enabled) return false;
+            if (!IsPartyVoiceEnabledForListenerLocked(evt.intendedRecipientGuid)) {
+                // Exact reply-to bypass: this reply directly answers a spoken PTT transcript
+                // in Party chat, so synthesize voice even when PartyVoiceEnabled is off in
+                // the addon or server .conf. Ambient/unsolicited party lines never enter here.
+                partyReplyBypass = true;
+            }
+        } else if (!IsSpeechScopeEnabledForListenerLocked(scope, evt.intendedRecipientGuid)) {
             return false;
         }
     }
@@ -1135,7 +1122,9 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     if (!ServerAudioBus::Instance().GetPlayerVoiceMode(evt.intendedRecipientGuid, snap)) {
         return false;
     }
-    if (!snap.hideBotChatEffective) return false;
+    if (snap.effective == VoiceMode::Players) return false;
+    const bool visibleChatBypass = partyReplyBypass && !snap.hideBotChatEffective;
+    if (!snap.hideBotChatEffective && !visibleChatBypass) return false;
     if (!ServerAudioBus::Instance().IsTtsReady()) return false;
 
     const std::uint64_t nowMs = NowEpochMs();
@@ -1203,58 +1192,60 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     std::string lang = evt.lang.empty() ? std::string("en") : evt.lang;
     if (!IsSafeAddonLang(lang)) lang = "en";
 
-    VoiceLineMetadata meta;
-    meta.version = kProtocolVersion;
-    meta.msgId = msgId;
-    meta.speakerGuid = evt.speakerGuid;
-    meta.scope = scope;
-    meta.voiceKey = voiceKey;
-    meta.lang = lang;
-    meta.tsMs = nowMs;
-    meta.expiryMs = kDefaultUtteranceExpiryMs;
-    std::uint16_t lineFlags = static_cast<std::uint16_t>(LINE_FLAG_SOUND_ONLY);
-    if (evt.isNpc || scope == SpeechScope::NpcSay || scope == SpeechScope::NpcYell) {
-        lineFlags = static_cast<std::uint16_t>(lineFlags | LINE_FLAG_IS_NPC);
-    } else {
-        lineFlags = static_cast<std::uint16_t>(lineFlags | LINE_FLAG_IS_BOT);
-    }
-    meta.flags = lineFlags;
-    meta.text = sanitized;
-
     std::vector<std::string> frames;
-    VoiceError encodeErr = VoiceError::Ok;
-    if (!EncodeVoiceLineAddonFrames(meta, frames, encodeErr) || frames.empty()) return false;
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        if (frames[i].size() + 4 > kMaxAddonFrameBytes) return false;
-    }
-
     const std::string pendingKey = MakePendingSoundOnlyKey(evt.intendedRecipientGuid, msgId);
-    {
-        std::lock_guard<std::mutex> lock(m_stateMutex);
-        if (m_pendingSoundOnly.find(pendingKey) != m_pendingSoundOnly.end()) {
-            return true;
+    if (!visibleChatBypass) {
+        VoiceLineMetadata meta;
+        meta.version = kProtocolVersion;
+        meta.msgId = msgId;
+        meta.speakerGuid = evt.speakerGuid;
+        meta.scope = scope;
+        meta.voiceKey = voiceKey;
+        meta.lang = lang;
+        meta.tsMs = nowMs;
+        meta.expiryMs = kDefaultUtteranceExpiryMs;
+        std::uint16_t lineFlags = static_cast<std::uint16_t>(LINE_FLAG_SOUND_ONLY);
+        if (evt.isNpc || scope == SpeechScope::NpcSay || scope == SpeechScope::NpcYell) {
+            lineFlags = static_cast<std::uint16_t>(lineFlags | LINE_FLAG_IS_NPC);
+        } else {
+            lineFlags = static_cast<std::uint16_t>(lineFlags | LINE_FLAG_IS_BOT);
         }
-        if (m_pendingSoundOnly.size() >= kMaxPendingSoundOnlyTransactions) {
-            // Bounded fail-open: let AV deliver the reply visibly to chat instead.
-            return false;
-        }
-        PendingSoundOnlyTransaction tx;
-        tx.msgId = msgId;
-        tx.recipientGuid = evt.intendedRecipientGuid;
-        tx.speakerGuid = evt.speakerGuid;
-        tx.speakerName = evt.speakerName;
-        tx.scope = scope;
-        tx.text = sanitized;
-        tx.deadlineMs = nowMs + static_cast<std::uint64_t>(m_soundOnlyAckTimeoutMs);
-        tx.state = SoundOnlyTransactionState::PendingStart;
-        m_pendingSoundOnly[pendingKey] = tx;
-    }
+        meta.flags = lineFlags;
+        meta.text = sanitized;
 
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        if (!SendFrameToPlayer(listener, frames[i])) {
+        VoiceError encodeErr = VoiceError::Ok;
+        if (!EncodeVoiceLineAddonFrames(meta, frames, encodeErr) || frames.empty()) return false;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (frames[i].size() + 4 > kMaxAddonFrameBytes) return false;
+        }
+
+        {
             std::lock_guard<std::mutex> lock(m_stateMutex);
-            m_pendingSoundOnly.erase(pendingKey);
-            return false;
+            if (m_pendingSoundOnly.find(pendingKey) != m_pendingSoundOnly.end()) {
+                return true;
+            }
+            if (m_pendingSoundOnly.size() >= kMaxPendingSoundOnlyTransactions) {
+                // Bounded fail-open: let AV deliver the reply visibly to chat instead.
+                return false;
+            }
+            PendingSoundOnlyTransaction tx;
+            tx.msgId = msgId;
+            tx.recipientGuid = evt.intendedRecipientGuid;
+            tx.speakerGuid = evt.speakerGuid;
+            tx.speakerName = evt.speakerName;
+            tx.scope = scope;
+            tx.text = sanitized;
+            tx.deadlineMs = nowMs + static_cast<std::uint64_t>(m_soundOnlyAckTimeoutMs);
+            tx.state = SoundOnlyTransactionState::PendingStart;
+            m_pendingSoundOnly[pendingKey] = tx;
+        }
+
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (!SendFrameToPlayer(listener, frames[i])) {
+                std::lock_guard<std::mutex> lock(m_stateMutex);
+                m_pendingSoundOnly.erase(pendingKey);
+                return false;
+            }
         }
     }
 
@@ -1268,9 +1259,19 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     req.cacheEligible = true;
     req.spatialRouteId = spatialRouteId;
     if (!offload->SubmitTtsLine(req)) {
-        std::lock_guard<std::mutex> lock(m_stateMutex);
-        m_pendingSoundOnly.erase(pendingKey);
+        if (!visibleChatBypass) {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_pendingSoundOnly.erase(pendingKey);
+        }
         return false;
+    }
+    if (visibleChatBypass && m_debugLogging) {
+        sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                 "[mod-twow-voice-integration][DBG] Party PTT reply-to TTS msgId=%s recipient=%llu voiceKey=%s textBytes=%u (visibleChat, partyVoice=off bypass)",
+                 req.msgId.c_str(),
+                 static_cast<unsigned long long>(evt.intendedRecipientGuid),
+                 req.voiceKey.c_str(),
+                 static_cast<unsigned>(req.text.size()));
     }
     const bool isSpatial3d = (spatialRouteId != 0 && !twow_voice::IsSynthetic2dTtsRouteId(spatialRouteId));
     if (isSpatial3d) {
@@ -1305,7 +1306,9 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
             SendFrameToPlayer(listener, speakingFrame);
         }
     }
-    return true;
+    // Return false in visible-chat bypass mode so AV still prints the chat line normally
+    // (OnOutboundChatTap skips double-TTS because PartyVoiceEnabled is off).
+    return !visibleChatBypass;
 }
 
 bool VoiceIntegrationModule::HandlePlayAck(Player* player,
@@ -1430,24 +1433,6 @@ void VoiceIntegrationModule::DeliverSttTranscriptToSpeaker(std::uint64_t speaker
     const std::string safeLang = IsSafeAddonLang(lang) ? lang : std::string("en");
     const bool tainted = (flags & 0x08u) != 0u;
     const std::uint8_t baseFlags = static_cast<std::uint8_t>(flags & 0x08u);
-
-    // When the player speaks via PTT in Party chat, temporarily bypass the
-    // "Party chat voice (bots/NPCs)" OFF rule (even when PartyVoiceEnabled = 0
-    // on the server or disabled in the addon) so bots' voice replies are audible.
-    static constexpr std::uint64_t kPartyPttBypassWindowMs = 25000ULL;
-    if (!tainted && snap.activeScope == static_cast<std::uint8_t>(SpeechScope::Party)) {
-        const std::uint64_t bypassUntilMs = NowEpochMs() + kPartyPttBypassWindowMs;
-        {
-            std::lock_guard<std::mutex> lock(m_stateMutex);
-            m_partyPttBypassUntilMs[speakerGuid] = bypassUntilMs;
-        }
-        if (m_debugLogging) {
-            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
-                     "[mod-twow-voice-integration][DBG] Party PTT bypass armed guid=%llu windowMs=%llu",
-                     static_cast<unsigned long long>(speakerGuid),
-                     static_cast<unsigned long long>(kPartyPttBypassWindowMs));
-        }
-    }
 
     if (snap.directTranscriptToAv) {
         // Direct-to-AV transcripts are allowed ONLY for Say/Party. Any other active scope
@@ -2266,7 +2251,6 @@ void VoiceIntegrationModule::Initialize() {
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
         m_playerPartyVoiceEnabled.clear();
-        m_partyPttBypassUntilMs.clear();
         m_playerSelfVoiceEnabled.clear();
         m_pendingSpeakingFrames.clear();
         m_activeSpatialSpeakers.clear();
@@ -2611,7 +2595,6 @@ void VoiceIntegrationModule::Shutdown() {
         m_playerVoicePrefs.clear();
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
-        m_partyPttBypassUntilMs.clear();
         m_playerSelfVoiceEnabled.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
@@ -3002,7 +2985,6 @@ void VoiceIntegrationModule::OnPlayerLogout(std::uint64_t playerGuid) {
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
-        m_partyPttBypassUntilMs.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
@@ -3056,7 +3038,6 @@ void VoiceIntegrationModule::OnPlayerLogout(Player* player) {
         m_playerVoicePrefs.erase(playerGuid);
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
-        m_partyPttBypassUntilMs.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
@@ -3199,7 +3180,7 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         if (acceptedMeta.scope == SpeechScope::Party &&
-            !IsPartyVoiceEffectivelyEnabledForListenerLocked(recipientGuid, nowMs)) {
+            !IsPartyVoiceEnabledForListenerLocked(recipientGuid)) {
             return;
         }
         offload = m_serverAudio;

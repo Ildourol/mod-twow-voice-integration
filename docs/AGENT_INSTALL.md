@@ -34,7 +34,7 @@ You **MUST** pause and obtain explicit operator approval before executing ANY of
 
 Run these read-only checks first (no approval required):
 
-1. **OS & architecture:** Confirm Windows x64 vs. Linux x64. (If Linux, read [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) immediately — `TwowVoice-Server-Workers-V1.0.zip` is Windows x64 only.)
+1. **OS & architecture:** Confirm target platform and CPU architecture (Windows x64 vs. Linux `aarch64`; source builds targeting `x86_64` follow the same Linux workflow). (If Linux, read [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) immediately — `TwowVoice-Server-Workers-V1.0.zip` is Windows x64 only, and native Linux `aarch64` ELF workers require the companion worker source tree `client/twow-voice-client/workers/`, which is not bundled in this repo.)
 2. **Core path & module placement:** Locate `<core>` and confirm `<core>/modules/mod-twow-voice-integration` exists. Check `git status` and current commit SHA without mutating anything.
 3. **Sibling modules:** Check `<core>/modules/` for:
    - `mod-twow-proximity-voice`
@@ -101,7 +101,7 @@ Execute **only** the steps explicitly approved by the operator:
 | Check | Expected Result | Status Class |
 |---|---|---|
 | Preflight script re-run | `0 failure(s)` | statically checked |
-| `deps/include/TwowVoice/` | All 6 required headers present | statically checked |
+| `deps/include/TwowVoice/` | All 7 required headers present | statically checked |
 | `WorkerIpc.hpp` | Found at expected path or `-DTWOW_VOICE_WORKERS_COMMON_DIR` | statically checked |
 | `libopus` | Found (system `pkg-config` or pinned `02ba31e1...` checkout) | statically checked |
 | Active `.conf` | Present; no literal API keys; `AudioApiKey = env:...` | statically checked |

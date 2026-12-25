@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_PROTOCOL_HPP
+#define TWOW_VOICE_PROTOCOL_HPP
+
 // Shared Versioned Protocol Contract (C++14-compatible across server modules, relay, and 64-bit client host)
 // Phase 02 — Turtle WoW Integrated Voice System
 
@@ -233,3 +237,5 @@ static constexpr std::size_t kAesGcmTagBytes = 16;
 static constexpr std::size_t kRelayRoutingTagBytes = 32; // HMAC-SHA256
 
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_PROTOCOL_HPP

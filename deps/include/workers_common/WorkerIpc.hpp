@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_WORKER_IPC_HPP
+#define TWOW_VOICE_WORKER_IPC_HPP
+
 // Internal worker-side IPC codec, framing and sanitizers for twow-voice-stt / twow-voice-tts.
 // C++14-clean. No networking, no model downloads, no game-client hooks.
 //
@@ -874,3 +878,5 @@ inline void ApplyBelowNormalProcessPriority() {
 
 } // namespace worker
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_WORKER_IPC_HPP

@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_ADDON_FRAME_CODEC_HPP
+#define TWOW_VOICE_ADDON_FRAME_CODEC_HPP
+
 // Bounded TWV Addon Frame Codec & Reassembly Helpers (C++14-clean)
 // Enforces <= 255 byte SendAddonMessage frames, <= 16 chunks, <= 4096 reassembled bytes, and 5s TTL.
 
@@ -299,3 +303,5 @@ inline bool EncodeServerSttFrame(std::uint8_t flags,
 }
 
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_ADDON_FRAME_CODEC_HPP

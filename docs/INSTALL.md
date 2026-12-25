@@ -33,7 +33,7 @@ Otherwise Azeroth Voices will not see `ServerAudioBus.hpp` and will not enable `
 - Existing `Ildourol/core` build prerequisites (MariaDB/MySQL client libs, OpenSSL, Boost, etc.)
 - **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (required by the prebuilt `twow-voice-tts.exe` / `twow-voice-stt.exe` if `vcruntime140.dll` or `msvcp140.dll` is missing)
 
-### Linux (x64)
+### Linux (`aarch64`; x64 source builds follow the same steps for `x86_64`)
 - `git`, `cmake`, `g++` or `clang++`, `pkg-config`, `curl`, `tar`, `bzip2`, `python3` or `jq`, `sha256sum`
 - OpenSSL development headers (`libssl-dev` / `openssl-devel`) — used by `OpenSslCloudAudioTransport` and crypto primitives
 - Optional: `libopus-dev` (or clone pinned `xiph/opus` via `--fetch-opus`)
@@ -53,6 +53,7 @@ Otherwise Azeroth Voices will not see `ServerAudioBus.hpp` and will not enable `
 2. Verify the companion headers are present (either vendored inside `deps/include/` or in `<core>/modules/shared/`):
    - `TwowVoice/AddonFrameCodec.hpp`
    - `TwowVoice/LocalIpcProtocol.hpp`
+   - `TwowVoice/RelayControlProtocol.hpp`
    - `TwowVoice/ServerAudioBus.hpp`
    - `TwowVoice/VoiceConfig.hpp`
    - `TwowVoice/VoiceModePolicy.hpp`
@@ -202,7 +203,7 @@ If Windows reports a missing `vcruntime140.dll` or `msvcp140.dll`, install the *
 
 ### Linux: Native ELF Workers
 
-`TwowVoice-Server-Workers-V1.0.zip` ships Windows x64 `.exe` binaries only. See [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) for building native Linux `twow-voice-stt` / `twow-voice-tts`, or using `off` / `cloud` fallbacks. (You may still extract `voice_models/voices/*.mp3` and `VOICE_PACK_LICENSE.txt` from the zip for use with a native Linux `twow-voice-tts` build.)
+`TwowVoice-Server-Workers-V1.0.zip` ships Windows x64 `.exe` binaries only. See [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) for using `off` / `cloud` fallbacks, or building native Linux `aarch64` ELF `twow-voice-stt` / `twow-voice-tts` from the companion worker source tree `client/twow-voice-client/workers/` (not bundled in this repository). (You may still extract `voice_models/voices/*.mp3` and `VOICE_PACK_LICENSE.txt` from the zip for use with a native Linux `twow-voice-tts` build.)
 
 ### Download & SHA-256-Verify Model Weights
 
@@ -292,7 +293,7 @@ Run the preflight script again with `-CheckWorkers` (Windows) or `--prefix` (Lin
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | `WorkerIpc.hpp not found` during CMake | Module outside expected layout | Restore `deps/include/workers_common/WorkerIpc.hpp` or pass `-DTWOW_VOICE_WORKERS_COMMON_DIR=<path>` |
-| `TwowVoice shared headers not found` | Missing `deps/include/TwowVoice/` | Restore all 6 headers in `deps/include/TwowVoice/` (or `../shared/include/TwowVoice/`) |
+| `TwowVoice shared headers not found` | Missing `deps/include/TwowVoice/` | Restore all 7 headers in `deps/include/TwowVoice/` (or `../shared/include/TwowVoice/`) |
 | `TTS worker binary not found` / `TTS voices addon root not found` | `mangosd` launched from wrong CWD | Launch `mangosd` from `Server\bin\` (or `<prefix>/bin/`), or set absolute paths in `.conf` |
 | Missing `vcruntime140.dll` / `msvcp140.dll` | Missing VC++ runtime on Windows | Install Microsoft VC++ 2015–2022 Redistributable (x64) |
 | No TTS audio on first line | Missing one of the 7 files in `voice_models/tts/` | Flatten extracted `.tar.bz2` contents so all 7 files sit directly in `voice_models/tts/` |

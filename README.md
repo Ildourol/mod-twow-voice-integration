@@ -13,7 +13,7 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
 - **Preserves Existing Engines** — integrates with `mod-twow-azeroth-voices` without duplicating the LLM engine, memories, or personalities.
 
 ## Releases
-- **Server workers + 120 voices** (`TwowVoice-Server-Workers-V1.0.zip`): [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0)
+- **Server workers + 120 voices** (`TwowVoice-Server-Workers-V1.0.zip`): [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0) — contains **Windows x64 `.exe` worker binaries only** (`twow-voice-tts.exe`, `twow-voice-stt.exe`) plus the 120 voice clips. Native Linux `aarch64` ELF workers are not bundled in this repository; they must be built from the companion worker source tree `client/twow-voice-client/workers/` (not included here). See [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md).
 - **Client DLL + AddOn** (`TwowVoice-Client-V1.0.zip`): [`mod-twow-proximity-voice` V1.0](https://github.com/Ildourol/mod-twow-proximity-voice/releases/tag/V1.0)
 
 ## Quick Start
@@ -27,7 +27,10 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
 5. Copy `conf/mod-twow-voice-integration.conf.dist` to your runtime config path:
    - **Windows**: `<server_root>/modules/mod-twow-voice-integration.conf`
    - **Linux**: `<prefix>/etc/modules/mod-twow-voice-integration.conf`
-6. Extract `TwowVoice-Server-Workers-V1.0.zip` on the server and install `TwowVoice-Client-V1.0.zip` on clients.
+6. Server workers depend on your OS:
+   - **Windows x64:** extract `TwowVoice-Server-Workers-V1.0.zip` into the server `bin` folder (`twow-voice-tts.exe` / `twow-voice-stt.exe`).
+   - **Linux (including `aarch64`):** the `.exe` workers cannot run natively. Use the `off` or `cloud` backends, or build native Linux `aarch64` ELF workers from the companion worker source tree `client/twow-voice-client/workers/` — that tree is **not bundled** in this repository. See [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md).
+   - **Clients:** install `TwowVoice-Client-V1.0.zip`.
 
 ## Documentation & Tooling
 - [docs/INSTALL.md](docs/INSTALL.md) — full operator installation guide

@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_LOCAL_IPC_PROTOCOL_HPP
+#define TWOW_VOICE_LOCAL_IPC_PROTOCOL_HPP
+
 // Local Process-Isolated IPC Contract (C++14-clean)
 // Connects:
 //   - Optional fail-closed 32-bit b7272 Bridge <-> 64-bit Normal-Priority Audio Host
@@ -81,3 +85,5 @@ static_assert(sizeof(ReadyPayload) == 8, "ReadyPayload must remain packed 8 byte
 
 } // namespace ipc
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_LOCAL_IPC_PROTOCOL_HPP

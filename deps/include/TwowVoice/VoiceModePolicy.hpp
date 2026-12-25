@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_MODE_POLICY_HPP
+#define TWOW_VOICE_MODE_POLICY_HPP
+
 // Pure C++14 policy helper for the 3 addon-selectable Voice Modes:
 //   Option 1 (players) : P2P real voice ONLY; STT disabled; normal bot chat.
 //   Option 2 (both)    : DEFAULT — P2P real voice + silent Whisper/cloud STT directly to
@@ -178,3 +182,5 @@ inline VoiceModeEffective ComputeEffectiveVoiceMode(const VoiceModeInput& in) no
 }
 
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_MODE_POLICY_HPP

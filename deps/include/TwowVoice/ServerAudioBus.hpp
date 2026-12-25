@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_SERVER_AUDIO_BUS_HPP
+#define TWOW_VOICE_SERVER_AUDIO_BUS_HPP
+
 // Process-local audio offload bus decoupling mod-twow-proximity-voice,
 // mod-twow-voice-integration, and mod-twow-azeroth-voices (C++14-clean, zero core edits,
 // zero cross-module link).
@@ -381,3 +385,5 @@ private:
 };
 
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_SERVER_AUDIO_BUS_HPP

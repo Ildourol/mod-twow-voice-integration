@@ -1,4 +1,8 @@
 #pragma once
+
+#ifndef TWOW_VOICE_CONFIG_HPP
+#define TWOW_VOICE_CONFIG_HPP
+
 // Shared Configuration Policy, Preset Resolution, and Security Sanitizers (C++14-clean)
 
 #include "VoiceProtocol.hpp"
@@ -158,3 +162,5 @@ inline VoiceIntent ParseExplicitVoiceIntent(const std::string& normalizedText, s
 }
 
 } // namespace twow_voice
+
+#endif // TWOW_VOICE_CONFIG_HPP

@@ -2,7 +2,7 @@
 // Server-side audio offload pipeline for Option 2 (Single-DLL client + Server TTS/STT).
 // C++14-clean, zero core edits, GPL-2.0 compatible:
 //   * Uses BSD-3-Clause static libopus (TWOW_VOICE_HAS_OPUS) to encode/decode 48 kHz/20 ms Opus.
-//   * Launches GPL-3.0 twow-voice-tts and MIT twow-voice-stt strictly as isolated standalone
+//   * Launches GPL-3.0 twow-voice-tts and GPL-3.0 twow-voice-stt strictly as isolated standalone
 //     child subprocesses over TWV1 stdin/stdout pipes (no symbol linkage into mangosd).
 //   * Streams 20 ms TTS Opus frames via ServerAudioBus -> EmbeddedRelayServer -> client DLL.
 //   * Receives client PTT Opus frames via ServerAudioBus and returns transcripts to world thread.

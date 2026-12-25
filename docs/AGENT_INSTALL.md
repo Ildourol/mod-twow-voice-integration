@@ -82,7 +82,7 @@ Execute **only** the steps explicitly approved by the operator:
    - Keep `CloudFallbackEnabled = 0`, `DailySpendCapUsd = 0.0`, `AudioApiKey = env:TWOW_VOICE_OPENAI_AUDIO_API_KEY` unless Gate 6 is explicitly approved.
 4. **Backup & apply SQL (Gate 3):**
    - Run `mysqldump --single-transaction` first and verify non-empty backup file.
-   - Apply `mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql` (the single canonical schema file; additive `CREATE TABLE IF NOT EXISTS`).
+   - Apply `mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql` (the single canonical schema file; additive `CREATE TABLE IF NOT EXISTS`, auto-discovered when `Database.AutoUpdate.Enabled = 1`).
    - Verify `twow_voice_schema_migrations` row exists with matching SHA-256.
    - Confirm `sql/manual_rollback/001_twow_voice_rollback.sql.manual` (or any renamed `.sql` copy) is **not** inside `data/sql/`.
 5. **Provision workers & models (Gate 2):**

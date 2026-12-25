@@ -296,8 +296,8 @@ echo ""
 # 3. SQL migration
 # -----------------------------------------------------------------------------
 echo "--- 3. SQL Migration ---"
-SQL_SIBLING="${PARENT_DIR}/mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql"
-SQL_LOCAL="${MODULE_ROOT}/sql/characters/001_twow_voice_init.sql"
+SQL_SIBLING="${PARENT_DIR}/mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql"
+SQL_LOCAL="${MODULE_ROOT}/data/sql/characters/001_twow_voice_init.sql"
 SQL_FOR_PRINT="${SQL_SIBLING}"
 if [[ -f "${SQL_SIBLING}" ]]; then
   check_msg "OK" "SQL init file" "Canonical schema found in sibling mod-twow-proximity-voice: '${SQL_SIBLING}'."

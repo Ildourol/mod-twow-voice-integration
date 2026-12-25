@@ -169,12 +169,12 @@ The additive migration creates five InnoDB tables (`CREATE TABLE IF NOT EXISTS`,
 
 ```bash
 mysqldump -u <user> -p --single-transaction <characters_db> > characters_backup_before_twow_voice.sql
-mysql -u <user> -p <characters_db> < ../mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql
+mysql -u <user> -p <characters_db> < ../mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql
 ```
 
 > **CRITICAL:** **Never** copy `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual` (or rename it to `.sql`) into `data/sql/` or any auto-update directory. Rollback SQL is destructive and for explicit operator emergencies only.
 
-*(The single canonical schema file is owned by sibling `mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql`; manual rollback lives at `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual`.)*
+*(The single canonical schema file is owned by sibling `mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql` — auto-discovered when `Database.AutoUpdate.Enabled = 1`; manual rollback lives at `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual`.)*
 
 ---
 

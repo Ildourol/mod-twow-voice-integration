@@ -206,8 +206,8 @@ Write-Output ''
 # 4. SQL migration file
 # -----------------------------------------------------------------------------
 Write-Output '--- 3. SQL Migration ---'
-$sqlSibling = Join-Path (Split-Path -Parent $ModuleRoot) 'mod-twow-proximity-voice\sql\characters\001_twow_voice_init.sql'
-$sqlLocal = Join-Path $ModuleRoot 'sql\characters\001_twow_voice_init.sql'
+$sqlSibling = Join-Path (Split-Path -Parent $ModuleRoot) 'mod-twow-proximity-voice\data\sql\characters\001_twow_voice_init.sql'
+$sqlLocal = Join-Path $ModuleRoot 'data\sql\characters\001_twow_voice_init.sql'
 $sqlPathForPrint = $sqlSibling
 if (Test-Path -LiteralPath $sqlSibling -PathType Leaf) {
     Write-Check 'OK' 'SQL init file' ("Canonical schema found in sibling mod-twow-proximity-voice: '{0}'." -f $sqlSibling)

@@ -27,7 +27,7 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
    - `-DTWOW_VOICE_OPUS_DIR=<path>` or system `libopus-dev` (`pkg-config`), or
    - `-DTWOW_VOICE_ALLOW_NO_OPUS=ON` (stub-only build; disables server-side Opus TTS/STT offload).
 3. Configure `core` with **`-DMODULES=static`** and rebuild `mangosd` (explicit header overrides `-DTWOW_VOICE_SHARED_INC_DIR=<path>` and `-DTWOW_VOICE_WORKERS_COMMON_DIR=<path>` are also supported).
-4. Apply the single canonical schema file **`mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql`** to your `characters` database (additive `CREATE TABLE IF NOT EXISTS`; manual rollback lives at `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual` and is operator-approved only).
+4. Apply the single canonical schema file **`mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql`** to your `characters` database (additive `CREATE TABLE IF NOT EXISTS`; auto-discovered by `core` when `Database.AutoUpdate.Enabled = 1`; manual rollback lives at `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual` and is operator-approved only).
 5. Copy `conf/mod-twow-voice-integration.conf.dist` to your runtime config path:
    - **Windows**: `<server_root>/modules/mod-twow-voice-integration.conf`
    - **Linux**: `<prefix>/etc/modules/mod-twow-voice-integration.conf`
@@ -66,5 +66,5 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
 | `TwowVoiceIntegration.SpeakingIndicatorsEnabled` | `1` | Emit `V1|TALKER` / `V1|SPEAKING` metadata |
 
 ## License & Process Isolation
-- This module is compiled into GPL-2.0 `mangosd` and links only license-compatible dependencies (including BSD-3-Clause `libopus`, Windows system libraries, and OpenSSL/Threads on Linux).
-- GPL-3.0 TTS synthesis (`twow-voice-tts`) and MIT STT (`twow-voice-stt`) run exclusively as isolated subprocesses over local framed IPC pipes — **zero GPL-3.0 code is linked into `mangosd`**.
+- This module is licensed under the **GNU General Public License v2 or later (`GPL-2.0-or-later`)** (see [LICENSE](LICENSE)), matching `Ildourol/core`. It is compiled into `mangosd` and links only license-compatible dependencies (including BSD-3-Clause `libopus` — see `deps/opus/COPYING` and `deps/opus/LICENSE_PLEASE_READ.txt` — Windows system libraries, and OpenSSL/Threads on Linux).
+- GPL-3.0 TTS synthesis (`twow-voice-tts`) and GPL-3.0 STT (`twow-voice-stt`) run exclusively as isolated subprocesses over local framed IPC pipes — **zero GPL-3.0 code is linked into `mangosd`**.

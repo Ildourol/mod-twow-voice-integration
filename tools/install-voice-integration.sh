@@ -10,11 +10,20 @@ set -euo pipefail
 OPUS_REPO_URL="https://github.com/xiph/opus.git"
 OPUS_PINNED_COMMIT="02ba31e11009478dfde4a0604f2e56a8cefd7548"
 SERVER_WORKERS_RELEASE_URL="https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0"
+WORKERS_REPO_URL="https://github.com/Ildourol/twow-voice-workers.git"
+WORKERS_PINNED_COMMIT="4a06b98d680946de3d3659b30e58cf1039aef807"
+LINUX_WORKERS_ARM64_ARCHIVE="TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz"
+LINUX_WORKERS_ARM64_URL="https://github.com/Ildourol/mod-twow-voice-integration/releases/download/V1.0/${LINUX_WORKERS_ARM64_ARCHIVE}"
+LINUX_WORKERS_ARM64_SHA256="705a8a225053f12a6c7ba6a08507e5536205023bda4149d35b8602d2abca3abc"
+LINUX_WORKERS_X64_ARCHIVE="TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz"
+LINUX_WORKERS_X64_URL="https://github.com/Ildourol/mod-twow-voice-integration/releases/download/V1.0/${LINUX_WORKERS_X64_ARCHIVE}"
+LINUX_WORKERS_X64_SHA256="c4683a7227b61baf690ae8e345a98109a6acbb747db6f63ea8b3863c7cd9d098"
 CLIENT_RELEASE_URL="https://github.com/Ildourol/mod-twow-proximity-voice/releases/tag/V1.0"
 
 REQUIRED_TWOW_HEADERS=(
   "AddonFrameCodec.hpp"
   "LocalIpcProtocol.hpp"
+  "RelayControlProtocol.hpp"
   "ServerAudioBus.hpp"
   "VoiceConfig.hpp"
   "VoiceModePolicy.hpp"
@@ -26,7 +35,10 @@ MODULE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 CORE_ROOT=""
 PREFIX=""
+WORKERS_DIR=""
 FETCH_OPUS=0
+FETCH_WORKERS_SRC=0
+DOWNLOAD_WORKERS=0
 COPY_CONF=0
 DOWNLOAD_MODELS=0
 ACCEPT_MODEL_LICENSES=0
@@ -42,7 +54,11 @@ Default mode is read-only DRY-RUN (preflight report + printed commands).
 Options:
   --core-root <path>              Path to Ildourol/core checkout
   --prefix <path>                 Server install prefix (conf: <prefix>/etc/modules/, bin: <prefix>/bin/)
+  --workers-dir <path>            Destination for --fetch-workers-src (default: <parent-of-core>/twow-voice-workers)
   --fetch-opus                    Clone pinned xiph/opus commit into deps/opus (only if absent)
+  --download-workers              Download & SHA-256 verify prebuilt Linux workers (arm64/x64) + 120 .mp3 clips
+                                  into <prefix>/bin/ (requires --prefix)
+  --fetch-workers-src             Clone pinned standalone Ildourol/twow-voice-workers repo outside core/
   --copy-conf                     Copy .conf.dist to <prefix>/etc/modules/ (only if absent)
   --download-models               Download & SHA-256 verify models into <prefix>/bin/voice_models
                                   (requires --prefix and --accept-model-licenses)
@@ -65,8 +81,21 @@ while [[ $# -gt 0 ]]; do
       PREFIX="$2"
       shift 2
       ;;
+    --workers-dir)
+      [[ $# -ge 2 ]] || { echo "ERROR: --workers-dir requires a path." >&2; exit 2; }
+      WORKERS_DIR="$2"
+      shift 2
+      ;;
     --fetch-opus)
       FETCH_OPUS=1
+      shift
+      ;;
+    --download-workers)
+      DOWNLOAD_WORKERS=1
+      shift
+      ;;
+    --fetch-workers-src)
+      FETCH_WORKERS_SRC=1
       shift
       ;;
     --copy-conf)
@@ -121,8 +150,13 @@ if [[ "${DOWNLOAD_MODELS}" -eq 1 ]]; then
   fi
 fi
 
+if [[ "${DOWNLOAD_WORKERS}" -eq 1 && -z "${PREFIX}" ]]; then
+  echo "ERROR: Refusing --download-workers without --prefix (workers must go to <prefix>/bin/, never into the git repo)." >&2
+  exit 2
+fi
+
 MUTATING=0
-if [[ "${FETCH_OPUS}" -eq 1 || "${COPY_CONF}" -eq 1 || "${DOWNLOAD_MODELS}" -eq 1 ]]; then
+if [[ "${FETCH_OPUS}" -eq 1 || "${DOWNLOAD_WORKERS}" -eq 1 || "${FETCH_WORKERS_SRC}" -eq 1 || "${COPY_CONF}" -eq 1 || "${DOWNLOAD_MODELS}" -eq 1 ]]; then
   MUTATING=1
 fi
 
@@ -524,6 +558,114 @@ if [[ "${DOWNLOAD_MODELS}" -eq 1 ]]; then
 fi
 
 # -----------------------------------------------------------------------------
+# 6b. Optional prebuilt Linux workers download (SHA-256 verified)
+# -----------------------------------------------------------------------------
+download_linux_workers() {
+  local bin_dir="${PREFIX%/}/bin"
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "ERROR: curl is required for --download-workers." >&2
+    exit 2
+  fi
+  if ! command -v tar >/dev/null 2>&1; then
+    echo "ERROR: tar is required for --download-workers." >&2
+    exit 2
+  fi
+
+  local machine url archive expected_sha
+  machine="$(uname -m)"
+  case "${machine}" in
+    aarch64|arm64)
+      url="${LINUX_WORKERS_ARM64_URL}"
+      archive="${LINUX_WORKERS_ARM64_ARCHIVE}"
+      expected_sha="${LINUX_WORKERS_ARM64_SHA256}"
+      ;;
+    x86_64|amd64)
+      url="${LINUX_WORKERS_X64_URL}"
+      archive="${LINUX_WORKERS_X64_ARCHIVE}"
+      expected_sha="${LINUX_WORKERS_X64_SHA256}"
+      ;;
+    *)
+      echo "ERROR: Unsupported architecture '${machine}' for prebuilt Linux workers. Use --fetch-workers-src to build from source." >&2
+      exit 1
+      ;;
+  esac
+
+  echo "--- 6b. Downloading Prebuilt Linux Workers (${machine}) ---"
+  mkdir -p "${bin_dir}"
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local dl_path="${tmp_dir}/${archive}"
+  echo "[GET] ${url}"
+  if ! curl -fSL "${url}" -o "${dl_path}"; then
+    rm -rf "${tmp_dir}"
+    echo "ERROR: Failed to download '${url}'." >&2
+    exit 1
+  fi
+  local actual_sha
+  actual_sha="$(sha256_file "${dl_path}")"
+  if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+    rm -rf "${tmp_dir}"
+    echo "ERROR: SHA-256 MISMATCH for '${archive}' (expected ${expected_sha}, got ${actual_sha})." >&2
+    exit 1
+  fi
+  check_msg "OK" "${archive}" "SHA-256 verified (${actual_sha})."
+  tar -xzf "${dl_path}" -C "${tmp_dir}"
+  cp -f "${tmp_dir}/twow-voice-stt" "${tmp_dir}/twow-voice-tts" "${bin_dir}/"
+  chmod +x "${bin_dir}/twow-voice-stt" "${bin_dir}/twow-voice-tts"
+  if [[ -d "${tmp_dir}/voice_models/voices" ]]; then
+    mkdir -p "${bin_dir}/voice_models/voices"
+    cp -f "${tmp_dir}/voice_models/voices/"* "${bin_dir}/voice_models/voices/"
+  fi
+  rm -rf "${tmp_dir}"
+  check_msg "OK" "Linux workers" "Installed twow-voice-stt, twow-voice-tts, and reference clips into '${bin_dir}'."
+  echo ""
+}
+
+fetch_workers_source() {
+  if ! command -v git >/dev/null 2>&1; then
+    echo "ERROR: git is required for --fetch-workers-src." >&2
+    exit 2
+  fi
+  local dest="${WORKERS_DIR}"
+  if [[ -z "${dest}" ]]; then
+    if [[ -n "${CORE_ROOT}" ]]; then
+      dest="$(dirname "${CORE_ROOT%/}")/twow-voice-workers"
+    else
+      dest="$(dirname "${MODULE_ROOT}")/twow-voice-workers"
+    fi
+  fi
+  echo "--- 6c. Fetching Standalone Worker Source Repo ---"
+  if [[ -d "${dest}/.git" ]]; then
+    local head
+    head="$(git -C "${dest}" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "${head}" == "${WORKERS_PINNED_COMMIT}" ]]; then
+      check_msg "OK" "twow-voice-workers" "Already at pinned commit ${WORKERS_PINNED_COMMIT} in '${dest}'."
+    else
+      check_msg "INFO" "twow-voice-workers" "Exists at '${dest}' (HEAD ${head}); fetching pinned ${WORKERS_PINNED_COMMIT}..."
+      git -C "${dest}" fetch origin
+      git -C "${dest}" checkout --detach "${WORKERS_PINNED_COMMIT}"
+    fi
+  elif [[ -e "${dest}" ]] && [[ -n "$(ls -A "${dest}" 2>/dev/null || true)" ]]; then
+    echo "ERROR: '${dest}' exists and is not empty; refusing to overwrite." >&2
+    exit 1
+  else
+    mkdir -p "$(dirname "${dest}")"
+    git clone "${WORKERS_REPO_URL}" "${dest}"
+    git -C "${dest}" checkout --detach "${WORKERS_PINNED_COMMIT}"
+    check_msg "OK" "twow-voice-workers" "Cloned pinned commit ${WORKERS_PINNED_COMMIT} to '${dest}'."
+  fi
+  WORKERS_DIR="${dest}"
+  echo ""
+}
+
+if [[ "${DOWNLOAD_WORKERS}" -eq 1 ]]; then
+  download_linux_workers
+fi
+if [[ "${FETCH_WORKERS_SRC}" -eq 1 ]]; then
+  fetch_workers_source
+fi
+
+# -----------------------------------------------------------------------------
 # 7. Linux workers & models reminder
 # -----------------------------------------------------------------------------
 if [[ -n "${PREFIX}" ]]; then
@@ -533,7 +675,7 @@ if [[ -n "${PREFIX}" ]]; then
     if [[ -x "${BIN_DIR}/${bin}" ]]; then
       check_msg "OK" "${bin}" "Executable found at '${BIN_DIR}/${bin}'."
     else
-      check_msg "WARN" "${bin}" "Not found at '${BIN_DIR}/${bin}' (note: TwowVoice-Server-Workers-V1.0.zip contains Windows x64 binaries only; see docs/LINUX_WORKERS.md)."
+      check_msg "WARN" "${bin}" "Not found at '${BIN_DIR}/${bin}' (run with --download-workers for prebuilt Linux arm64/x64 tarballs, or --fetch-workers-src to build from Ildourol/twow-voice-workers)."
       WARNINGS=$((WARNINGS + 1))
     fi
   done
@@ -572,9 +714,17 @@ cat <<EOF
    mysqldump -u <user> -p --single-transaction <characters_db> > characters_backup_before_twow_voice.sql
    mysql -u <user> -p <characters_db> < "${SQL_FOR_PRINT}"
 
-3. Linux worker binaries:
-   TwowVoice-Server-Workers-V1.0.zip (${SERVER_WORKERS_RELEASE_URL}) ships Windows x64 .exe files ONLY.
-   See docs/LINUX_WORKERS.md to build native Linux ELF workers or use off / cloud fallback options.
+3. Linux worker binaries (two self-contained options):
+   a) Prebuilt release tarballs (recommended; auto-detects arm64/x64, SHA-256 verified, includes 120 .mp3 clips):
+      ./tools/install-voice-integration.sh --prefix "${INSTALL_PREFIX}" --download-workers
+   b) Build from the standalone GPL-3.0 worker source repo (kept outside core/):
+      ./tools/install-voice-integration.sh --core-root "${CMAKE_SRC}" --fetch-workers-src
+      cd "${WORKERS_DIR:-<parent-of-core>/twow-voice-workers}"
+      ./scripts/fetch-deps.sh --deps-dir ./deps
+      cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTWOW_DEPS_DIR=./deps
+      cmake --build build --parallel \$(nproc)
+      install -m 0755 build/twow-voice-stt build/twow-voice-tts "${INSTALL_PREFIX}/bin/"
+   Release page: ${SERVER_WORKERS_RELEASE_URL}
    Players only need TwowVoice-Client-V1.0.zip (${CLIENT_RELEASE_URL}).
 
 Summary: ${FAILURES} failure(s), ${WARNINGS} warning(s).

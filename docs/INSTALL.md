@@ -37,7 +37,7 @@ Otherwise Azeroth Voices will not see `ServerAudioBus.hpp` and will not enable `
 - `git`, `cmake`, `g++` or `clang++`, `pkg-config`, `curl`, `tar`, `bzip2`, `python3` or `jq`, `sha256sum`
 - OpenSSL development headers (`libssl-dev` / `openssl-devel`) — used by `OpenSslCloudAudioTransport` and crypto primitives
 - Optional: `libopus-dev` (or clone pinned `xiph/opus` via `--fetch-opus`)
-- For native Linux TTS/STT worker binaries, read [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) first (**the V1.0 worker zip ships Windows `.exe` binaries only**).
+- For native Linux TTS/STT workers, use `./tools/install-voice-integration.sh --prefix <prefix> --download-workers` (prebuilt `linux-arm64` / `linux-x64` tarballs + 120 `.mp3` clips) or `--fetch-workers-src` to build [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers). See [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md).
 
 ---
 

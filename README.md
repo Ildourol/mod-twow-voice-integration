@@ -13,7 +13,11 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
 - **Preserves Existing Engines** — integrates with `mod-twow-azeroth-voices` without duplicating the LLM engine, memories, or personalities.
 
 ## Releases
-- **Server workers + 120 voices** (`TwowVoice-Server-Workers-V1.0.zip`): [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0) — contains **Windows x64 `.exe` worker binaries only** (`twow-voice-tts.exe`, `twow-voice-stt.exe`) plus the 120 voice clips. Native Linux `aarch64` ELF workers are not bundled in this repository; they must be built from the companion worker source tree `client/twow-voice-client/workers/` (not included here). See [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md).
+- **Server workers + 120 voices**: [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0)
+  - Windows x64: `TwowVoice-Server-Workers-V1.0.zip` (`twow-voice-tts.exe`, `twow-voice-stt.exe`, 120 `.mp3` clips)
+  - Linux ARM64: `TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz` (SHA-256: `705a8a225053f12a6c7ba6a08507e5536205023bda4149d35b8602d2abca3abc`)
+  - Linux x64: `TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz` (SHA-256: `c4683a7227b61baf690ae8e345a98109a6acbb747db6f63ea8b3863c7cd9d098`)
+- **Standalone GPL-3.0 worker source repo (build for any Linux arch)**: [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) (`V1.0` / `4a06b98d680946de3d3659b30e58cf1039aef807`)
 - **Client DLL + AddOn** (`TwowVoice-Client-V1.0.zip`): [`mod-twow-proximity-voice` V1.0](https://github.com/Ildourol/mod-twow-proximity-voice/releases/tag/V1.0)
 
 ## Quick Start
@@ -29,7 +33,7 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
    - **Linux**: `<prefix>/etc/modules/mod-twow-voice-integration.conf`
 6. Server workers depend on your OS:
    - **Windows x64:** extract `TwowVoice-Server-Workers-V1.0.zip` into the server `bin` folder (`twow-voice-tts.exe` / `twow-voice-stt.exe`).
-   - **Linux (including `aarch64`):** the `.exe` workers cannot run natively. Use the `off` or `cloud` backends, or build native Linux `aarch64` ELF workers from the companion worker source tree `client/twow-voice-client/workers/` — that tree is **not bundled** in this repository. See [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md).
+   - **Linux (`aarch64` / `x86_64`):** run `./tools/install-voice-integration.sh --prefix <prefix> --download-workers` to download and SHA-256 verify the prebuilt ELF binaries + 120 `.mp3` clips (or pass `--fetch-workers-src` to clone and build [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) from source outside `core/`). See [docs/LINUX_WORKERS.md](docs/LINUX_WORKERS.md) (also covers `off` / `cloud` options).
    - **Clients:** install `TwowVoice-Client-V1.0.zip`.
 
 ## Documentation & Tooling

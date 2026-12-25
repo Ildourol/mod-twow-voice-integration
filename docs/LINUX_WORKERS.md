@@ -1,6 +1,30 @@
 # Linux Server Workers Guide (`mod-twow-voice-integration`)
 
-> **Important:** `TwowVoice-Server-Workers-V1.0.zip` ships **Windows x64 `.exe` binaries only** (`twow-voice-tts.exe` and `twow-voice-stt.exe`). Linux servers (including `aarch64` / ARM64 hosts) cannot run those `.exe` binaries natively. Native Linux `aarch64` ELF workers require the companion worker source tree `client/twow-voice-client/workers/`, which is **not bundled** in `mod-twow-voice-integration` (or `mod-twow-proximity-voice`).
+> **Linux workers are now available in two self-contained ways** (while keeping GPL-3.0 TTS code strictly outside GPL-2.0 `mangosd` / `mod-twow-voice-integration`):
+> 1. **Prebuilt release tarballs (recommended):** `TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz` and `TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz` on [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0) and [`twow-voice-workers` V1.0](https://github.com/Ildourol/twow-voice-workers/releases/tag/V1.0) — built natively on GitHub Actions (`ubuntu-24.04-arm` & `ubuntu-24.04`), including both ELF binaries (`0755`), `SHA256SUMS.txt`, 120 `.mp3` clips, `VOICE_PACK_LICENSE.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+> 2. **Build from source (any Linux arch):** [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) (`V1.0`, commit `4a06b98d680946de3d3659b30e58cf1039aef807`).
+>
+> *(Note: `TwowVoice-Server-Workers-V1.0.zip` remains Windows x64 `.exe` only.)*
+
+| Archive | Size | SHA-256 |
+|---|---|---|
+| `TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz` | `20,217,868` bytes | `705a8a225053f12a6c7ba6a08507e5536205023bda4149d35b8602d2abca3abc` |
+| `TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz` | `21,875,630` bytes | `c4683a7227b61baf690ae8e345a98109a6acbb747db6f63ea8b3863c7cd9d098` |
+
+Quick install via `tools/install-voice-integration.sh`:
+
+```bash
+# Option 1: download prebuilt arm64/x64 tarball + verify SHA-256 + install 120 voices
+./tools/install-voice-integration.sh --prefix "<prefix>" --download-workers
+
+# Option 2: clone standalone GPL-3.0 worker source repo outside core/
+./tools/install-voice-integration.sh --core-root "<core>" --fetch-workers-src
+cd <parent-of-core>/twow-voice-workers
+./scripts/fetch-deps.sh --deps-dir ./deps
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTWOW_DEPS_DIR=./deps
+cmake --build build --parallel "$(nproc)"
+install -m 0755 build/twow-voice-stt build/twow-voice-tts "<prefix>/bin/"
+```
 
 This guide explains:
 1. Your immediate fallback options on Linux right now (no native worker build required).
@@ -48,11 +72,11 @@ To use cloud STT/TTS:
 
 ## 2. Building Native Linux `aarch64` ELF Workers
 
-### Worker Source Tree Is Not Bundled Here
+### Standalone Worker Source Repository
 
-The `twow-voice-stt` and `twow-voice-tts` CMake targets live in the companion workspace source tree `client/twow-voice-client/workers/`. That tree is **not included** in this repository (`mod-twow-voice-integration`) or in `mod-twow-proximity-voice`; it is kept outside this GPL-2.0 module repo so GPL-3.0 TTS worker code never mixes with `src/` or `core`.
+The `twow-voice-stt` and `twow-voice-tts` CMake targets live in the separate **GPL-3.0** repository [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) (`V1.0` / `4a06b98d680946de3d3659b30e58cf1039aef807`). Keeping it separate from this GPL-2.0 module ensures GPL-3.0 TTS code never mixes with `src/` or `core`.
 
-If `client/twow-voice-client/workers/` is not available on your host, native worker builds are blocked: use the `off` or `cloud` fallback options in Section 1 and keep `voice_models/` staged for a future build.
+If you prefer not to run local workers at all, use the `off` or `cloud` fallback options in Section 1.
 
 ### License & Process Isolation Rule (Non-Negotiable)
 

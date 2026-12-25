@@ -34,7 +34,7 @@ You **MUST** pause and obtain explicit operator approval before executing ANY of
 
 Run these read-only checks first (no approval required):
 
-1. **OS & architecture:** Confirm target platform and CPU architecture (Windows x64 vs. Linux `aarch64`; source builds targeting `x86_64` follow the same Linux workflow). (If Linux, read [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md) immediately — `TwowVoice-Server-Workers-V1.0.zip` is Windows x64 only, and native Linux `aarch64` ELF workers require the companion worker source tree `client/twow-voice-client/workers/`, which is not bundled in this repo.)
+1. **OS & architecture:** Confirm target platform and CPU architecture (Windows x64 vs. Linux `aarch64` / `x86_64`). On Linux, use `--download-workers` for the SHA-256-verified V1.0 release tarballs (`linux-arm64` / `linux-x64`) or `--fetch-workers-src` for [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) — see [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md).
 2. **Core path & module placement:** Locate `<core>` and confirm `<core>/modules/mod-twow-voice-integration` exists. Check `git status` and current commit SHA without mutating anything.
 3. **Sibling modules:** Check `<core>/modules/` for:
    - `mod-twow-proximity-voice`

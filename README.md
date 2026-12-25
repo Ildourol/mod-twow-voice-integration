@@ -27,7 +27,7 @@ Server-side STT/TTS orchestration, spatial bot/NPC voice routing, and voice-mode
    - `-DTWOW_VOICE_OPUS_DIR=<path>` or system `libopus-dev` (`pkg-config`), or
    - `-DTWOW_VOICE_ALLOW_NO_OPUS=ON` (stub-only build; disables server-side Opus TTS/STT offload).
 3. Configure `core` with **`-DMODULES=static`** and rebuild `mangosd` (explicit header overrides `-DTWOW_VOICE_SHARED_INC_DIR=<path>` and `-DTWOW_VOICE_WORKERS_COMMON_DIR=<path>` are also supported).
-4. Apply **`sql/characters/001_twow_voice_init.sql`** to your `characters` database (additive `CREATE TABLE IF NOT EXISTS`; `001_twow_voice_rollback.sql` is manual/operator-approved only).
+4. Apply the single canonical schema file **`mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql`** to your `characters` database (additive `CREATE TABLE IF NOT EXISTS`; manual rollback lives at `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual` and is operator-approved only).
 5. Copy `conf/mod-twow-voice-integration.conf.dist` to your runtime config path:
    - **Windows**: `<server_root>/modules/mod-twow-voice-integration.conf`
    - **Linux**: `<prefix>/etc/modules/mod-twow-voice-integration.conf`

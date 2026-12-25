@@ -206,17 +206,16 @@ Write-Output ''
 # 4. SQL migration file
 # -----------------------------------------------------------------------------
 Write-Output '--- 3. SQL Migration ---'
-$sqlLocal = Join-Path $ModuleRoot 'sql\characters\001_twow_voice_init.sql'
 $sqlSibling = Join-Path (Split-Path -Parent $ModuleRoot) 'mod-twow-proximity-voice\sql\characters\001_twow_voice_init.sql'
-$sqlPathForPrint = $sqlLocal
-if (Test-Path -LiteralPath $sqlLocal -PathType Leaf) {
+$sqlLocal = Join-Path $ModuleRoot 'sql\characters\001_twow_voice_init.sql'
+$sqlPathForPrint = $sqlSibling
+if (Test-Path -LiteralPath $sqlSibling -PathType Leaf) {
+    Write-Check 'OK' 'SQL init file' ("Canonical schema found in sibling mod-twow-proximity-voice: '{0}'." -f $sqlSibling)
+} elseif (Test-Path -LiteralPath $sqlLocal -PathType Leaf) {
+    $sqlPathForPrint = $sqlLocal
     Write-Check 'OK' 'SQL init file' $sqlLocal
-} elseif (Test-Path -LiteralPath $sqlSibling -PathType Leaf) {
-    $sqlPathForPrint = $sqlSibling
-    Write-Check 'WARN' 'SQL init file' ("Not present in this module ('{0}'), but found in sibling '{1}'." -f $sqlLocal, $sqlSibling)
-    $warnings++
 } else {
-    Write-Check 'FAIL' 'SQL init file' ("Missing '{0}' (never place rollback SQL in data\sql\)." -f $sqlLocal)
+    Write-Check 'FAIL' 'SQL init file' ("Missing canonical '{0}' (never place sql\manual_rollback\001_twow_voice_rollback.sql.manual in data\sql\)." -f $sqlSibling)
     $failures++
 }
 Write-Output ''

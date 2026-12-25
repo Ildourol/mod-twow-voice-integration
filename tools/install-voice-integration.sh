@@ -296,17 +296,16 @@ echo ""
 # 3. SQL migration
 # -----------------------------------------------------------------------------
 echo "--- 3. SQL Migration ---"
-SQL_LOCAL="${MODULE_ROOT}/sql/characters/001_twow_voice_init.sql"
 SQL_SIBLING="${PARENT_DIR}/mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql"
-SQL_FOR_PRINT="${SQL_LOCAL}"
-if [[ -f "${SQL_LOCAL}" ]]; then
+SQL_LOCAL="${MODULE_ROOT}/sql/characters/001_twow_voice_init.sql"
+SQL_FOR_PRINT="${SQL_SIBLING}"
+if [[ -f "${SQL_SIBLING}" ]]; then
+  check_msg "OK" "SQL init file" "Canonical schema found in sibling mod-twow-proximity-voice: '${SQL_SIBLING}'."
+elif [[ -f "${SQL_LOCAL}" ]]; then
+  SQL_FOR_PRINT="${SQL_LOCAL}"
   check_msg "OK" "SQL init file" "${SQL_LOCAL}"
-elif [[ -f "${SQL_SIBLING}" ]]; then
-  SQL_FOR_PRINT="${SQL_SIBLING}"
-  check_msg "WARN" "SQL init file" "Not in this module ('${SQL_LOCAL}'), found in sibling '${SQL_SIBLING}'."
-  WARNINGS=$((WARNINGS + 1))
 else
-  check_msg "FAIL" "SQL init file" "Missing '${SQL_LOCAL}' (never place rollback SQL in data/sql/)."
+  check_msg "FAIL" "SQL init file" "Missing canonical '${SQL_SIBLING}' (never place sql/manual_rollback/001_twow_voice_rollback.sql.manual in data/sql/)."
   FAILURES=$((FAILURES + 1))
 fi
 echo ""

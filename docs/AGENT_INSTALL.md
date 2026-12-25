@@ -23,7 +23,7 @@ You **MUST** pause and obtain explicit operator approval before executing ANY of
    - Silero VAD GGML weights: **UNVERIFIED** in pinned snapshot — confirm before bundling/redistributing.
    - OpenAI Whisper GGML weights: MIT claimed — verify redistribution terms.
    - Voice clips: **NO `CC-BY-NC-4.0` clips permitted.**
-3. **Gate 3 — Live Database Mutations:** Applying SQL to any live MariaDB/MySQL instance. Require a verified backup first. **NEVER** run `001_twow_voice_rollback.sql` automatically and **NEVER** place rollback SQL in `data/sql/` or auto-update directories.
+3. **Gate 3 — Live Database Mutations:** Applying SQL to any live MariaDB/MySQL instance. Require a verified backup first. **NEVER** run `mod-twow-proximity-voice/sql/manual_rollback/001_twow_voice_rollback.sql.manual` automatically and **NEVER** place rollback SQL in `data/sql/` or auto-update directories.
 4. **Gate 4 — Overwriting Existing `.conf`:** Modifying or replacing an already-existing `mod-twow-voice-integration.conf`. Only copy `.conf.dist` when the destination file does not exist (and inspect diff if merging).
 5. **Gate 5 — GPL-3.0 / GPL-2.0 Boundary:** **NEVER** copy, include, or link `twow-voice-tts` (GPL-3.0) or `CompanionVoice` sources into GPL-2.0 `src/` or `Ildourol/core` (`mangosd`). `twow-voice-tts` **must remain an isolated OS subprocess** communicating exclusively over the `TWV1` binary pipe protocol (`WorkerIpc.hpp`).
 6. **Gate 6 — Cloud Audio & API Keys:** Changing `TwowVoiceIntegration.Preset = cloud`, `ServerOffload.TtsBackend = cloud`, `ServerOffload.SttBackend = cloud`, raising `DailySpendCapUsd > 0.0`, or setting verified billing rates. Keys must remain **server-side environment variables only** (`env:TWOW_VOICE_OPENAI_AUDIO_API_KEY`).
@@ -82,9 +82,9 @@ Execute **only** the steps explicitly approved by the operator:
    - Keep `CloudFallbackEnabled = 0`, `DailySpendCapUsd = 0.0`, `AudioApiKey = env:TWOW_VOICE_OPENAI_AUDIO_API_KEY` unless Gate 6 is explicitly approved.
 4. **Backup & apply SQL (Gate 3):**
    - Run `mysqldump --single-transaction` first and verify non-empty backup file.
-   - Apply `sql/characters/001_twow_voice_init.sql` (additive `CREATE TABLE IF NOT EXISTS`).
+   - Apply `mod-twow-proximity-voice/sql/characters/001_twow_voice_init.sql` (the single canonical schema file; additive `CREATE TABLE IF NOT EXISTS`).
    - Verify `twow_voice_schema_migrations` row exists with matching SHA-256.
-   - Confirm `001_twow_voice_rollback.sql` is **not** inside `data/sql/`.
+   - Confirm `sql/manual_rollback/001_twow_voice_rollback.sql.manual` (or any renamed `.sql` copy) is **not** inside `data/sql/`.
 5. **Provision workers & models (Gate 2):**
    - Windows: Extract `TwowVoice-Server-Workers-V1.0.zip` (SHA-256 `65ac621086c3e5b6c41c02a5680ef0550fc1c9e30046545ba2fafdab94cc5bd8`) into `Server\bin\`.
    - Download models with explicit operator license approval:

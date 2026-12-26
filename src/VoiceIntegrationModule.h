@@ -141,8 +141,10 @@ enum ExtendedVoicePolicyFlags : std::uint32_t {
     EXT_POLICY_FLAG_TTS_DISABLED   = 0x0200,
     EXT_POLICY_FLAG_SERVER_OFFLOAD = 0x1000,
     EXT_POLICY_FLAG_STT_AUTO_ALL_CHANNELS = 0x2000,
-    EXT_POLICY_FLAG_ALLOW_BOT_VOICE = 0x4000
+    EXT_POLICY_FLAG_ALLOW_BOT_VOICE = 0x4000,
+    EXT_POLICY_FLAG_HUMAN_VOICE_PROXIMITY = 0x8000
 };
+static constexpr std::uint32_t kPolicyHumanVoiceProximity = EXT_POLICY_FLAG_HUMAN_VOICE_PROXIMITY;
 
 // Map WoW chat language enum (SharedDefines.h LANG_*) to a safe BCP-47-style language tag
 // instead of hard-coding "en". Universal/Common and unknown ids fall back to "en"; fantasy
@@ -295,6 +297,41 @@ inline void ResolveRaceGenderVoiceTake(std::uint64_t seedBasis,
     }
     outSlotId = pool[static_cast<std::size_t>(h % count)];
     outVariantId = static_cast<std::uint8_t>((h >> 16) % 3u);
+}
+
+// Deterministically selects a Human PocketTTS catalog take ("r2_human_<m|f>_<a|b>:v<0..2>")
+// using FNV-1a 64-bit over seedBasis (8 bytes) + clamped gender (1 byte). Never mutates
+// m_speakerProfiles or twow_voice_speaker_profiles.
+inline void ResolveHumanVoiceTake(std::uint64_t seedBasis,
+                                  std::uint8_t gender,
+                                  std::string& outSlotId,
+                                  std::uint8_t& outVariantId) {
+    static const char* const kHumanM[] = { "r2_human_m_a", "r2_human_m_b" };
+    static const char* const kHumanF[] = { "r2_human_f_a", "r2_human_f_b" };
+    const std::uint8_t clampedGender = (gender == 1u) ? 1u : 0u;
+    std::uint8_t buf[9];
+    for (int i = 0; i < 8; ++i) {
+        buf[i] = static_cast<std::uint8_t>((seedBasis >> (i * 8)) & 0xFFu);
+    }
+    buf[8] = clampedGender;
+    const std::uint64_t h = Fnv1a64(reinterpret_cast<const char*>(buf), sizeof(buf));
+    const char* const* pool = (clampedGender == 1u) ? kHumanF : kHumanM;
+    outSlotId = pool[static_cast<std::size_t>(h % 2u)];
+    outVariantId = static_cast<std::uint8_t>((h >> 16) % 3u);
+}
+
+inline std::string FormatEffectiveHumanVoiceKey(std::uint64_t speakerGuid,
+                                                const std::string& speakerKey,
+                                                std::uint8_t gender) {
+    const std::uint64_t seedBasis = (speakerGuid != 0)
+        ? speakerGuid
+        : Fnv1a64(speakerKey.data(), speakerKey.size());
+    std::string slotId;
+    std::uint8_t variantId = 0;
+    ResolveHumanVoiceTake(seedBasis, gender, slotId, variantId);
+    std::string voiceKey = FormatSpeakerVoiceKey(slotId, variantId);
+    if (voiceKey.size() > 32) voiceKey.resize(32);
+    return voiceKey;
 }
 
 struct TappedChatLine {
@@ -888,6 +925,7 @@ private:
     bool SendSttLangAckToPlayer(Player* player);
     bool SendPartyVoiceAckToPlayer(Player* player);
     bool SendSelfVoiceAckToPlayer(Player* player);
+    bool SendProxHumanAckToPlayer(Player* player);
     bool SendCancelToPlayer(Player* player, const std::string& reason);
     bool HandleClientControlFrame(Player* player, const std::string& frame);
     void EmitCloudTextFallbackNotice(std::uint64_t requesterGuid, const std::string& detail);
@@ -899,6 +937,7 @@ private:
     std::uint32_t ComputePolicyFlagsLocked(bool accountOptIn) const;
     bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     bool IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
+    bool IsProxHumanVoicesEnabledForListenerLocked(std::uint64_t playerGuid) const;
     bool IsSpeechScopeEnabledForListenerLocked(SpeechScope scope, std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
                                                            VoiceMode requested,
@@ -955,6 +994,8 @@ private:
     bool m_sayVoiceEnabled = true;
     bool m_partyVoiceEnabled = true;
     bool m_selfVoiceEnabled = true;
+    bool m_forceHumanVoices = false;
+    bool m_proximityHumanVoicesDefault = false;
     bool m_yellVoiceEnabled = true;
     bool m_whisperVoiceEnabled = false;
     bool m_raidVoiceEnabled = false;
@@ -976,6 +1017,7 @@ private:
     std::unordered_map<std::uint64_t, std::uint8_t> m_playerSttLangModes;
     std::unordered_map<std::uint64_t, bool> m_playerPartyVoiceEnabled;
     std::unordered_map<std::uint64_t, bool> m_playerSelfVoiceEnabled;
+    std::unordered_map<std::uint64_t, bool> m_playerProxHumanVoices;
     std::unordered_map<std::string, PendingSoundOnlyTransaction> m_pendingSoundOnly;
     std::uint64_t m_nextSoundOnlyMsgSeq = 0;
 

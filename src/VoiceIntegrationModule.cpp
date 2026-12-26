@@ -11,6 +11,7 @@
 #include "Config/Config.h"
 #include "Creature.h"
 #include "Database/DatabaseEnv.h"
+#include "Database/DBCStores.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -57,6 +58,8 @@ struct ModuleRuntimeConfig {
     bool sayVoiceEnabled = true;
     bool partyVoiceEnabled = true;
     bool selfVoiceEnabled = true;
+    bool forceHumanVoices = false;
+    bool proximityHumanVoicesDefault = false;
     bool yellVoiceEnabled = true;
     bool whisperVoiceEnabled = false;
     bool raidVoiceEnabled = false;
@@ -140,6 +143,8 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.sayVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.SayVoiceEnabled", true);
     cfg.partyVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.PartyVoiceEnabled", true);
     cfg.selfVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.SelfVoiceEnabled", true);
+    cfg.forceHumanVoices = sConfig.GetBoolDefault("TwowVoiceIntegration.ForceHumanVoices", false);
+    cfg.proximityHumanVoicesDefault = sConfig.GetBoolDefault("TwowVoiceIntegration.ProximityHumanVoices", false);
     cfg.yellVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.YellVoiceEnabled", true);
     cfg.whisperVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.WhisperVoiceEnabled", false);
     cfg.raidVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.RaidVoiceEnabled", false);
@@ -598,6 +603,93 @@ bool ParseSpeechScopeToken(const std::string& raw, std::uint8_t& outScope) {
     return true;
 }
 
+// Module-local NPC race + gender resolution using CreatureDisplayInfo -> CreatureDisplayInfoExtra
+// (Tier 1) and CreatureModelData::modelName prefixes / exact legacy humanoid allowlist (Tier 2).
+void ResolveNpcRaceGender(Creature const* npc,
+                          std::uint8_t& outRaceId,
+                          std::uint8_t& outGender,
+                          bool& outHasRaceGender) {
+    outRaceId = 0u;
+    outGender = npc ? npc->GetGender() : 0u;
+    outHasRaceGender = false;
+    if (!npc) return;
+
+    std::uint32_t displayId = npc->GetNativeDisplayId();
+    if (displayId == 0u) displayId = npc->GetDisplayId();
+    CreatureDisplayInfoEntry const* cdi = sCreatureDisplayInfoStore.LookupEntry(displayId);
+
+    // Tier 1: CreatureDisplayInfoExtraEntry::Race (playable humanoid races 1..10).
+    if (cdi && cdi->ExtendedDisplayInfoID != 0u) {
+        if (CreatureDisplayInfoExtraEntry const* extra =
+                sCreatureDisplayInfoExtraStore.LookupEntry(cdi->ExtendedDisplayInfoID)) {
+            if (extra->Race >= 1u && extra->Race <= 10u) {
+                outRaceId = static_cast<std::uint8_t>(extra->Race);
+            }
+        }
+    }
+
+    // Tier 2: CreatureModelDataEntry::modelName exact prefixes and legacy humanoid allowlist.
+    // Also provides model-path gender fallback when npc->GetGender() is unset (> 1),
+    // including when Tier 1 already resolved the playable race.
+    if (cdi && cdi->ModelId != 0u && (outRaceId == 0u || outGender > 1u)) {
+        if (CreatureModelDataEntry const* cmd =
+                sCreatureModelDataStore.LookupEntry(cdi->ModelId)) {
+            if (cmd->modelName && cmd->modelName[0] != '\0') {
+                std::string path = LowerAsciiCopy(cmd->modelName);
+                std::replace(path.begin(), path.end(), '/', '\\');
+                auto startsWith = [&path](char const* prefix) -> bool {
+                    const std::size_t len = std::strlen(prefix);
+                    return path.size() >= len && path.compare(0, len, prefix) == 0;
+                };
+                if (outRaceId == 0u) {
+                    if (startsWith("character\\human\\"))             outRaceId = 1u;
+                    else if (startsWith("character\\orc\\"))          outRaceId = 2u;
+                    else if (startsWith("character\\dwarf\\"))        outRaceId = 3u;
+                    else if (startsWith("character\\nightelf\\"))     outRaceId = 4u;
+                    else if (startsWith("character\\scourge\\"))      outRaceId = 5u;
+                    else if (startsWith("character\\tauren\\"))       outRaceId = 6u;
+                    else if (startsWith("character\\gnome\\"))        outRaceId = 7u;
+                    else if (startsWith("character\\troll\\"))        outRaceId = 8u;
+                    else if (startsWith("character\\goblin\\"))       outRaceId = 9u;
+                    else if (startsWith("character\\bloodelf\\"))     outRaceId = 10u;
+                    else if (startsWith("creature\\humanmale") ||
+                             startsWith("creature\\humanfemale") ||
+                             startsWith("creature\\humanthief\\"))    outRaceId = 1u;
+                    else if (startsWith("creature\\orcmale") ||
+                             startsWith("creature\\orcfemale"))       outRaceId = 2u;
+                    else if (startsWith("creature\\dwarfmale") ||
+                             startsWith("creature\\dwarffemale"))     outRaceId = 3u;
+                    else if (startsWith("creature\\nightelfmale") ||
+                             startsWith("creature\\nightelffemale"))  outRaceId = 4u;
+                    else if (startsWith("creature\\tempscourgemalenpc\\") ||
+                             startsWith("creature\\forsakenmage\\"))  outRaceId = 5u;
+                    else if (startsWith("creature\\taurenmale") ||
+                             startsWith("creature\\taurenfemale"))    outRaceId = 6u;
+                    else if (startsWith("creature\\gnome\\gnome.mdx")) outRaceId = 7u;
+                    else if (startsWith("creature\\troll\\"))         outRaceId = 8u;
+                    else if (startsWith("creature\\goblin\\goblin.mdx")) outRaceId = 9u;
+                    else if (startsWith("creature\\highelf\\") ||
+                             startsWith("creature\\bloodelfguard\\") ||
+                             startsWith("creature\\bloodelfmalekid\\") ||
+                             startsWith("creature\\bloodelffemalekid\\")) outRaceId = 10u;
+                }
+
+                if (outGender > 1u) {
+                    if (path.find("\\female\\") != std::string::npos ||
+                        (outRaceId != 0u && path.find("female") != std::string::npos)) {
+                        outGender = 1u;
+                    } else if (path.find("\\male\\") != std::string::npos ||
+                               (outRaceId != 0u && path.find("male") != std::string::npos)) {
+                        outGender = 0u;
+                    }
+                }
+            }
+        }
+    }
+
+    outHasRaceGender = (outRaceId != 0u || outGender <= 1u);
+}
+
 } // namespace
 
 // Core script adapters -------------------------------------------------------
@@ -811,8 +903,18 @@ public:
                 }
                 if (Map* map = session->GetPlayer()->FindMap()) {
                     if (Creature* npc = map->GetCreature(senderGuid)) {
-                        line.gender = npc->GetGender();
-                        line.hasRaceGender = 1u;
+                        std::uint8_t npcRaceId = 0u;
+                        std::uint8_t npcGender = 0u;
+                        bool hasRaceGender = false;
+                        ResolveNpcRaceGender(npc, npcRaceId, npcGender, hasRaceGender);
+                        line.raceId = npcRaceId;
+                        line.gender = (npcGender <= 1u) ? npcGender : 0u;
+                        line.hasRaceGender = hasRaceGender ? 1u : 0u;
+                        if (line.creatureEntry != 0) {
+                            line.speakerKey = "creature:" + std::to_string(line.creatureEntry) +
+                                              ":r" + std::to_string(static_cast<unsigned>(npcRaceId)) +
+                                              ":g" + std::to_string(static_cast<unsigned>(line.gender));
+                        }
                     }
                 }
             }
@@ -880,6 +982,7 @@ VoiceIntegrationModule::~VoiceIntegrationModule() {
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
+        m_playerProxHumanVoices.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -990,7 +1093,10 @@ std::uint32_t VoiceIntegrationModule::ComputePolicyFlagsLocked(bool accountOptIn
     if (sttDisabled) flags |= EXT_POLICY_FLAG_STT_DISABLED;
     if (ttsDisabled) flags |= EXT_POLICY_FLAG_TTS_DISABLED;
     if (sttDisabled && ttsDisabled) flags |= EXT_POLICY_FLAG_TEXT_ONLY;
-    if (m_serverOffloadEnabled) flags |= EXT_POLICY_FLAG_SERVER_OFFLOAD;
+    if (m_serverOffloadEnabled) {
+        flags |= EXT_POLICY_FLAG_SERVER_OFFLOAD;
+        flags |= kPolicyHumanVoiceProximity;
+    }
     if (m_sttAutoAllChannels) flags |= EXT_POLICY_FLAG_STT_AUTO_ALL_CHANNELS;
     if (m_allowBotVoice && m_serverOffloadEnabled && m_sttBackend != ServerAiBackendKind::Off) {
         flags |= EXT_POLICY_FLAG_ALLOW_BOT_VOICE;
@@ -1095,6 +1201,13 @@ bool VoiceIntegrationModule::IsSelfVoiceEnabledForListener(std::uint64_t listene
     return IsSelfVoiceEnabledForListenerLocked(listenerGuid);
 }
 
+bool VoiceIntegrationModule::IsProxHumanVoicesEnabledForListenerLocked(std::uint64_t playerGuid) const {
+    std::unordered_map<std::uint64_t, bool>::const_iterator it =
+        m_playerProxHumanVoices.find(playerGuid);
+    if (it != m_playerProxHumanVoices.end()) return it->second;
+    return m_proximityHumanVoicesDefault;
+}
+
 bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientEvent& evt) {
     // Only handle direct replies to spoken proximity-voice transcripts.
     // Normal typed chat replies must always remain visible in chat and obey scope toggles.
@@ -1176,17 +1289,52 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     if (sanitized.empty()) return false;
 
     std::string speakerKey = evt.speakerKey;
-    if (speakerKey.empty()) {
-        if (evt.creatureEntry != 0) {
+    std::uint8_t resolvedRaceId = evt.raceId;
+    std::uint8_t resolvedGender = evt.gender;
+    bool hasRaceGender = evt.hasRaceGender || evt.isNpc || evt.isBot ||
+                         (evt.raceId != 0u) || (evt.gender != 0u);
+    if (evt.isNpc) {
+        std::uint32_t creatureEntry = evt.creatureEntry;
+        if (creatureEntry == 0u && evt.speakerGuid != 0u) {
+            creatureEntry = ObjectGuid(evt.speakerGuid).GetEntry();
+        }
+        if (Map* listenerMap = listener->FindMap()) {
+            if (Creature* npc = listenerMap->GetCreature(ObjectGuid(evt.speakerGuid))) {
+                std::uint8_t npcRaceId = 0u;
+                std::uint8_t npcGender = 0u;
+                bool npcHasRaceGender = false;
+                ResolveNpcRaceGender(npc, npcRaceId, npcGender, npcHasRaceGender);
+                resolvedRaceId = npcRaceId;
+                resolvedGender = (npcGender <= 1u) ? npcGender : 0u;
+                hasRaceGender = npcHasRaceGender;
+                if (creatureEntry != 0u) {
+                    speakerKey = "creature:" + std::to_string(creatureEntry) +
+                                 ":r" + std::to_string(static_cast<unsigned>(resolvedRaceId)) +
+                                 ":g" + std::to_string(static_cast<unsigned>(resolvedGender));
+                }
+            }
+        }
+        if (speakerKey.empty() && creatureEntry != 0u) {
+            speakerKey = "creature:" + std::to_string(creatureEntry);
+        }
+    } else if (speakerKey.empty()) {
+        if (evt.creatureEntry != 0u) {
             speakerKey = "creature:" + std::to_string(evt.creatureEntry);
-        } else if (evt.speakerGuid != 0) {
-            speakerKey = "player:" + std::to_string(static_cast<unsigned long long>(evt.speakerGuid));
+        } else if (evt.speakerGuid != 0u) {
+            speakerKey = "player:" + std::to_string(ObjectGuid(evt.speakerGuid).GetCounter());
         }
     }
-    const bool hasRaceGender = evt.hasRaceGender || evt.isNpc || evt.isBot ||
-                               (evt.raceId != 0u) || (evt.gender != 0u);
     std::string voiceKey = m_engine.EnsureSpeakerProfile(
-        speakerKey, evt.speakerGuid, evt.raceId, evt.gender, hasRaceGender);
+        speakerKey, evt.speakerGuid, resolvedRaceId, resolvedGender, hasRaceGender);
+    bool useHumanVoice = false;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        useHumanVoice = m_forceHumanVoices ||
+                        IsProxHumanVoicesEnabledForListenerLocked(evt.intendedRecipientGuid);
+    }
+    if (useHumanVoice) {
+        voiceKey = FormatEffectiveHumanVoiceKey(evt.speakerGuid, speakerKey, resolvedGender);
+    }
     if (voiceKey.size() > 32) voiceKey.resize(32);
 
     std::string lang = evt.lang.empty() ? std::string("en") : evt.lang;
@@ -2042,6 +2190,23 @@ bool VoiceIntegrationModule::SendSelfVoiceAckToPlayer(Player* player) {
     return SendFrameToPlayer(player, oss.str());
 }
 
+bool VoiceIntegrationModule::SendProxHumanAckToPlayer(Player* player) {
+    if (!player) return false;
+    const std::uint64_t playerGuid = player->GetObjectGuid().GetRawValue();
+    std::ostringstream oss;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const bool forcedGlobal = m_forceHumanVoices;
+        const bool serverDefault = m_proximityHumanVoicesDefault;
+        const bool effective = forcedGlobal || IsProxHumanVoicesEnabledForListenerLocked(playerGuid);
+        oss << "V1|PROX_HUMAN_ACK|"
+            << (effective ? 1 : 0) << "|"
+            << (serverDefault ? 1 : 0) << "|"
+            << (forcedGlobal ? 1 : 0);
+    }
+    return SendFrameToPlayer(player, oss.str());
+}
+
 bool VoiceIntegrationModule::SendCancelToPlayer(Player* player, const std::string& reason) {
     if (!player) return false;
     const std::string target = FormatGuidToken(player->GetObjectGuid().GetRawValue());
@@ -2215,6 +2380,8 @@ void VoiceIntegrationModule::Initialize() {
         m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
         m_selfVoiceEnabled = cfg.selfVoiceEnabled;
+        m_forceHumanVoices = cfg.forceHumanVoices;
+        m_proximityHumanVoicesDefault = cfg.proximityHumanVoicesDefault;
         m_yellVoiceEnabled = cfg.yellVoiceEnabled;
         m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
         m_raidVoiceEnabled = cfg.raidVoiceEnabled;
@@ -2252,6 +2419,7 @@ void VoiceIntegrationModule::Initialize() {
         m_playerSpeakingIndCapable.clear();
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
+        m_playerProxHumanVoices.clear();
         m_pendingSpeakingFrames.clear();
         m_activeSpatialSpeakers.clear();
         m_disclosureVersion = cfg.cloud.disclosureVersion;
@@ -2350,7 +2518,7 @@ void VoiceIntegrationModule::Initialize() {
             return HandleAvReplyForListener(evt);
         });
 
-    sLog.outString("[mod-twow-voice-integration] initialized: enabled=%d commandMode=%d addonTap=%d offload=%d sttAutoAll=%d allowBotVoice=%d botsHearRadius=%.1f debug=%d preset=%u dailySpendCapUsd=%.2f",
+    sLog.outString("[mod-twow-voice-integration] initialized: enabled=%d commandMode=%d addonTap=%d offload=%d sttAutoAll=%d allowBotVoice=%d botsHearRadius=%.1f forceHuman=%d proxHuman=%d debug=%d preset=%u dailySpendCapUsd=%.2f",
         cfg.enabled ? 1 : 0,
         cfg.commandModeEnabled ? 1 : 0,
         cfg.engine.tapEnabled ? 1 : 0,
@@ -2358,6 +2526,8 @@ void VoiceIntegrationModule::Initialize() {
         cfg.sttAutoAllChannels ? 1 : 0,
         cfg.allowBotVoice ? 1 : 0,
         static_cast<double>(cfg.botsHearRadius),
+        cfg.forceHumanVoices ? 1 : 0,
+        cfg.proximityHumanVoicesDefault ? 1 : 0,
         cfg.debugLogging ? 1 : 0,
         static_cast<unsigned>(cfg.cloud.preset),
         cfg.cloud.dailySpendCapUsd);
@@ -2373,6 +2543,7 @@ void VoiceIntegrationModule::Reload() {
     bool voiceModePolicyChanged = false;
     bool partyVoicePolicyChanged = false;
     bool selfVoicePolicyChanged = false;
+    bool proxHumanPolicyChanged = false;
     std::shared_ptr<CloudAudioAdapter> cloud;
     std::shared_ptr<ServerAudioPipeline> offload;
     std::shared_ptr<StandaloneOffloadServer> standalone;
@@ -2395,6 +2566,9 @@ void VoiceIntegrationModule::Reload() {
             (m_sttBackend != cfg.offload.sttBackend);
         partyVoicePolicyChanged = (m_partyVoiceEnabled != cfg.partyVoiceEnabled);
         selfVoicePolicyChanged = (m_selfVoiceEnabled != cfg.selfVoiceEnabled);
+        proxHumanPolicyChanged =
+            (m_forceHumanVoices != cfg.forceHumanVoices) ||
+            (m_proximityHumanVoicesDefault != cfg.proximityHumanVoicesDefault);
         policyChanged = (m_enabled != cfg.enabled) ||
                         (m_commandModeEnabled != cfg.commandModeEnabled) ||
                         (m_policyPreset != cfg.cloud.preset) ||
@@ -2416,6 +2590,8 @@ void VoiceIntegrationModule::Reload() {
         m_sayVoiceEnabled = cfg.sayVoiceEnabled;
         m_partyVoiceEnabled = cfg.partyVoiceEnabled;
         m_selfVoiceEnabled = cfg.selfVoiceEnabled;
+        m_forceHumanVoices = cfg.forceHumanVoices;
+        m_proximityHumanVoicesDefault = cfg.proximityHumanVoicesDefault;
         m_yellVoiceEnabled = cfg.yellVoiceEnabled;
         m_whisperVoiceEnabled = cfg.whisperVoiceEnabled;
         m_raidVoiceEnabled = cfg.raidVoiceEnabled;
@@ -2544,7 +2720,8 @@ void VoiceIntegrationModule::Reload() {
         RecomputeAndPublishAllVoiceModes();
     }
     RefreshOnlinePlayersPolicy(cfg.enabled, policyChanged);
-    if (cfg.enabled && (sttLangPolicyChanged || partyVoicePolicyChanged || selfVoicePolicyChanged)) {
+    if (cfg.enabled && (sttLangPolicyChanged || partyVoicePolicyChanged ||
+                        selfVoicePolicyChanged || proxHumanPolicyChanged)) {
         World::SessionMap sessions = sWorld.GetAllSessions();
         for (World::SessionMap::const_iterator it = sessions.begin(); it != sessions.end(); ++it) {
             WorldSession* session = it->second;
@@ -2554,12 +2731,15 @@ void VoiceIntegrationModule::Reload() {
             if (sttLangPolicyChanged) SendSttLangAckToPlayer(player);
             if (partyVoicePolicyChanged) SendPartyVoiceAckToPlayer(player);
             if (selfVoicePolicyChanged) SendSelfVoiceAckToPlayer(player);
+            if (proxHumanPolicyChanged) SendProxHumanAckToPlayer(player);
         }
     }
 
-    sLog.outString("[mod-twow-voice-integration] configuration reloaded: enabled=%d preset=%u dailySpendCapUsd=%.2f",
+    sLog.outString("[mod-twow-voice-integration] configuration reloaded: enabled=%d preset=%u forceHuman=%d proxHuman=%d dailySpendCapUsd=%.2f",
         cfg.enabled ? 1 : 0,
         static_cast<unsigned>(cfg.cloud.preset),
+        cfg.forceHumanVoices ? 1 : 0,
+        cfg.proximityHumanVoicesDefault ? 1 : 0,
         cfg.cloud.dailySpendCapUsd);
 }
 
@@ -2596,6 +2776,7 @@ void VoiceIntegrationModule::Shutdown() {
         m_playerSttLangModes.clear();
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
+        m_playerProxHumanVoices.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -2986,6 +3167,7 @@ void VoiceIntegrationModule::OnPlayerLogout(std::uint64_t playerGuid) {
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
+        m_playerProxHumanVoices.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -3039,6 +3221,7 @@ void VoiceIntegrationModule::OnPlayerLogout(Player* player) {
         m_playerSttLangModes.erase(playerGuid);
         m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
+        m_playerProxHumanVoices.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -3177,12 +3360,14 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
     std::shared_ptr<ServerAudioPipeline> offload;
     std::uint64_t spatialRouteId = 0;
     bool queueSpeakingFallback = false;
+    bool forceHumanVoices = false;
     {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         if (acceptedMeta.scope == SpeechScope::Party &&
             !IsPartyVoiceEnabledForListenerLocked(recipientGuid)) {
             return;
         }
+        forceHumanVoices = m_forceHumanVoices;
         offload = m_serverAudio;
         ResolveSpatialRouteForListenerLocked(recipientGuid, acceptedMeta.scope,
                                              acceptedMeta.speakerGuid, spatialRouteId);
@@ -3199,7 +3384,20 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
         ServerTtsJobRequest req;
         req.msgId = acceptedMeta.msgId;
         req.speakerGuid = acceptedMeta.speakerGuid;
-        req.voiceKey = acceptedMeta.voiceKey;
+        if (forceHumanVoices) {
+            std::string effectiveSpeakerKey = line.speakerKey;
+            if (effectiveSpeakerKey.empty()) {
+                if (line.creatureEntry != 0u) {
+                    effectiveSpeakerKey = "creature:" + std::to_string(line.creatureEntry);
+                } else {
+                    effectiveSpeakerKey = "guid:" + std::to_string(line.senderGuid);
+                }
+            }
+            req.voiceKey = FormatEffectiveHumanVoiceKey(
+                acceptedMeta.speakerGuid, effectiveSpeakerKey, line.gender);
+        } else {
+            req.voiceKey = acceptedMeta.voiceKey;
+        }
         req.lang = acceptedMeta.lang;
         req.text = acceptedMeta.text;
         req.listenerGuids.push_back(recipientGuid);
@@ -3374,6 +3572,7 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
         SendSttLangAckToPlayer(player);
         SendPartyVoiceAckToPlayer(player);
         SendSelfVoiceAckToPlayer(player);
+        SendProxHumanAckToPlayer(player);
         std::shared_ptr<StandaloneOffloadServer> standalone;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -3574,6 +3773,16 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
             m_playerSelfVoiceEnabled[playerGuid] = (parts[2] == "1");
         }
         return SendSelfVoiceAckToPlayer(player);
+    }
+
+    if (parts[1] == "PROX_HUMAN") {
+        if (parts.size() != 3) return false;
+        if (parts[2] != "0" && parts[2] != "1") return false;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_playerProxHumanVoices[playerGuid] = (parts[2] == "1");
+        }
+        return SendProxHumanAckToPlayer(player);
     }
 
     if (parts[1] == "PLAY_ACK") {

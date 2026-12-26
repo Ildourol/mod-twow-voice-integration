@@ -111,6 +111,21 @@ TwowVoiceIntegration.PartyVoiceEnabled = 1
 #     Default: 1
 TwowVoiceIntegration.SelfVoiceEnabled = 1
 
+# TwowVoiceIntegration.ForceHumanVoices
+#     Global non-destructive override that forces ALL server-synthesized TTS voices (both typed
+#     chat taps and spoken proximity/PTT direct replies) to Human voices matching speaker gender.
+#     Does NOT modify m_speakerProfiles or twow_voice_speaker_profiles; setting back to 0
+#     immediately restores race-authentic voices.
+#     Default: 0
+TwowVoiceIntegration.ForceHumanVoices = 0
+
+# TwowVoiceIntegration.ProximityHumanVoices
+#     Default state for Human voices on spoken proximity/PTT direct replies (voiceTranscript=true,
+#     not typed chat). Players can toggle live via V1|PROX_HUMAN|<0|1> regardless of default
+#     unless ForceHumanVoices = 1 overrides globally. Does NOT modify saved speaker profiles.
+#     Default: 0
+TwowVoiceIntegration.ProximityHumanVoices = 0
+
 # Per-channel TTS voice switches (chat text ALWAYS remains visible when a channel is 0).
 # Default keeps Say, Party, Yell, NpcSay, and NpcYell enabled; enable any other channel below.
 TwowVoiceIntegration.SayVoiceEnabled = 1

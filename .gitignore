@@ -24,3 +24,7 @@ dist/
 
 # Local pinned third-party source checkouts
 deps/opus/
+
+# Python cache
+__pycache__/
+*.pyc

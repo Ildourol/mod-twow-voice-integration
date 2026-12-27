@@ -986,6 +986,7 @@ VoiceIntegrationModule::~VoiceIntegrationModule() {
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
         m_playerProxHumanVoices.clear();
+        m_playerVitsProfile.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -1211,6 +1212,13 @@ bool VoiceIntegrationModule::IsProxHumanVoicesEnabledForListenerLocked(std::uint
     return m_proximityHumanVoicesDefault;
 }
 
+std::string VoiceIntegrationModule::GetVitsProfileOverrideForListenerLocked(std::uint64_t playerGuid) const {
+    std::unordered_map<std::uint64_t, std::string>::const_iterator it =
+        m_playerVitsProfile.find(playerGuid);
+    if (it != m_playerVitsProfile.end()) return it->second;
+    return std::string();
+}
+
 bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientEvent& evt) {
     // Only handle direct replies to spoken proximity-voice transcripts.
     // Normal typed chat replies must always remain visible in chat and obey scope toggles.
@@ -1400,10 +1408,15 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
         }
     }
 
+    std::string listenerVitsOverride;
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        listenerVitsOverride = GetVitsProfileOverrideForListenerLocked(evt.intendedRecipientGuid);
+    }
     ServerTtsJobRequest req;
     req.msgId = msgId;
     req.speakerGuid = evt.speakerGuid;
-    req.voiceKey = voiceKey;
+    req.voiceKey = listenerVitsOverride.empty() ? voiceKey : listenerVitsOverride;
     req.lang = lang;
     req.text = sanitized;
     req.listenerGuids.push_back(evt.intendedRecipientGuid);
@@ -2218,6 +2231,20 @@ bool VoiceIntegrationModule::SendProxHumanAckToPlayer(Player* player) {
     return SendFrameToPlayer(player, oss.str());
 }
 
+bool VoiceIntegrationModule::SendVoiceProfileAckToPlayer(Player* player) {
+    if (!player) return false;
+    const std::uint64_t playerGuid = player->GetObjectGuid().GetRawValue();
+    std::string effective = "auto";
+    {
+        std::lock_guard<std::mutex> lock(m_stateMutex);
+        const std::string vitsKey = GetVitsProfileOverrideForListenerLocked(playerGuid);
+        if (!vitsKey.empty()) {
+            effective = vitsKey;
+        }
+    }
+    return SendFrameToPlayer(player, std::string("V1|VOICE_PROFILE_ACK|") + effective);
+}
+
 bool VoiceIntegrationModule::SendCancelToPlayer(Player* player, const std::string& reason) {
     if (!player) return false;
     const std::string target = FormatGuidToken(player->GetObjectGuid().GetRawValue());
@@ -2431,6 +2458,7 @@ void VoiceIntegrationModule::Initialize() {
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
         m_playerProxHumanVoices.clear();
+        m_playerVitsProfile.clear();
         m_pendingSpeakingFrames.clear();
         m_activeSpatialSpeakers.clear();
         m_disclosureVersion = cfg.cloud.disclosureVersion;
@@ -2788,6 +2816,7 @@ void VoiceIntegrationModule::Shutdown() {
         m_playerPartyVoiceEnabled.clear();
         m_playerSelfVoiceEnabled.clear();
         m_playerProxHumanVoices.clear();
+        m_playerVitsProfile.clear();
         m_pendingSoundOnly.clear();
         m_playerSpatialTtsCapable.clear();
         m_playerSpeakingIndCapable.clear();
@@ -3179,6 +3208,7 @@ void VoiceIntegrationModule::OnPlayerLogout(std::uint64_t playerGuid) {
         m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerProxHumanVoices.erase(playerGuid);
+        m_playerVitsProfile.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -3233,6 +3263,7 @@ void VoiceIntegrationModule::OnPlayerLogout(Player* player) {
         m_playerPartyVoiceEnabled.erase(playerGuid);
         m_playerSelfVoiceEnabled.erase(playerGuid);
         m_playerProxHumanVoices.erase(playerGuid);
+        m_playerVitsProfile.erase(playerGuid);
         m_playerSpatialTtsCapable.erase(playerGuid);
         m_playerSpeakingIndCapable.erase(playerGuid);
         for (std::vector<PendingSpeakingIndicator>::iterator sit = m_pendingSpeakingFrames.begin();
@@ -3392,10 +3423,17 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
         }
     }
     if (offload && offload->IsRunning()) {
+        std::string listenerVitsOverride;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            listenerVitsOverride = GetVitsProfileOverrideForListenerLocked(recipientGuid);
+        }
         ServerTtsJobRequest req;
         req.msgId = acceptedMeta.msgId;
         req.speakerGuid = acceptedMeta.speakerGuid;
-        if (forceHumanVoices) {
+        if (!listenerVitsOverride.empty()) {
+            req.voiceKey = listenerVitsOverride;
+        } else if (forceHumanVoices) {
             std::string effectiveSpeakerKey = line.speakerKey;
             if (effectiveSpeakerKey.empty()) {
                 if (line.creatureEntry != 0u) {
@@ -3588,6 +3626,7 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
         SendPartyVoiceAckToPlayer(player);
         SendSelfVoiceAckToPlayer(player);
         SendProxHumanAckToPlayer(player);
+        SendVoiceProfileAckToPlayer(player);
         std::shared_ptr<StandaloneOffloadServer> standalone;
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -3798,6 +3837,28 @@ bool VoiceIntegrationModule::HandleClientControlFrame(Player* player, const std:
             m_playerProxHumanVoices[playerGuid] = (parts[2] == "1");
         }
         return SendProxHumanAckToPlayer(player);
+    }
+
+    if (parts[1] == "VOICE_PROFILE") {
+        if (parts.size() != 3) return false;
+        std::string vitsKey;
+        std::string displayToken;
+        if (!NormalizeClientVitsProfile(parts[2], vitsKey, displayToken)) return false;
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            if (vitsKey.empty()) {
+                m_playerVitsProfile.erase(playerGuid);
+            } else {
+                m_playerVitsProfile[playerGuid] = vitsKey;
+            }
+        }
+        if (m_debugLogging) {
+            sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,
+                     "[mod-twow-voice-integration][DBG] VOICE_PROFILE guid=%llu profile=%s",
+                     static_cast<unsigned long long>(playerGuid),
+                     displayToken.c_str());
+        }
+        return SendVoiceProfileAckToPlayer(player);
     }
 
     if (parts[1] == "PLAY_ACK") {

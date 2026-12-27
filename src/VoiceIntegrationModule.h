@@ -928,6 +928,7 @@ private:
     bool SendPartyVoiceAckToPlayer(Player* player);
     bool SendSelfVoiceAckToPlayer(Player* player);
     bool SendProxHumanAckToPlayer(Player* player);
+    bool SendVoiceProfileAckToPlayer(Player* player);
     bool SendCancelToPlayer(Player* player, const std::string& reason);
     bool HandleClientControlFrame(Player* player, const std::string& frame);
     void EmitCloudTextFallbackNotice(std::uint64_t requesterGuid, const std::string& detail);
@@ -940,6 +941,7 @@ private:
     bool IsPartyVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     bool IsSelfVoiceEnabledForListenerLocked(std::uint64_t listenerGuid) const;
     bool IsProxHumanVoicesEnabledForListenerLocked(std::uint64_t playerGuid) const;
+    std::string GetVitsProfileOverrideForListenerLocked(std::uint64_t playerGuid) const;
     bool IsSpeechScopeEnabledForListenerLocked(SpeechScope scope, std::uint64_t listenerGuid) const;
     PlayerVoiceModeSnapshot ComputeVoiceModeSnapshotLocked(std::uint64_t playerGuid,
                                                            VoiceMode requested,
@@ -1020,6 +1022,7 @@ private:
     std::unordered_map<std::uint64_t, bool> m_playerPartyVoiceEnabled;
     std::unordered_map<std::uint64_t, bool> m_playerSelfVoiceEnabled;
     std::unordered_map<std::uint64_t, bool> m_playerProxHumanVoices;
+    std::unordered_map<std::uint64_t, std::string> m_playerVitsProfile;
     std::unordered_map<std::string, PendingSoundOnlyTransaction> m_pendingSoundOnly;
     std::uint64_t m_nextSoundOnlyMsgSeq = 0;
 

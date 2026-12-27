@@ -169,6 +169,37 @@ inline bool IsValidVitsVoiceKey(const std::string& voiceKey) {
     return sid <= 65535;
 }
 
+// Normalizes a client-selected Speaker Voice profile token into either "" ("auto"),
+// or a validated "vits:<model_id>:<sid>" voice key for twow-voice-tts.
+inline bool NormalizeClientVitsProfile(const std::string& raw,
+                                       std::string& outVitsKey,
+                                       std::string& outDisplayToken) {
+    std::string s = raw;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] >= 'A' && s[i] <= 'Z') s[i] = static_cast<char>(s[i] - 'A' + 'a');
+    }
+    if (s.empty() || s == "auto") {
+        outVitsKey.clear();
+        outDisplayToken = "auto";
+        return true;
+    }
+    if (IsValidVitsVoiceKey(s)) {
+        outVitsKey = s;
+        outDisplayToken = s;
+        return true;
+    }
+    if (s.size() > 32u) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                        c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    outVitsKey = "vits:" + s + ":0";
+    outDisplayToken = s;
+    return true;
+}
+
 // Maps WoW GENDER_* (0=male, 1=female, 2=none) to WorkerIpc kSpeakSex* (0=unspecified, 1=male, 2=female).
 inline std::uint8_t WowGenderToSpeakSex(std::uint8_t wowGender) {
     if (wowGender == 0u) return 1u;

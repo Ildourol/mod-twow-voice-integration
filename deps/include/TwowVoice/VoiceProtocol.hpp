@@ -48,7 +48,8 @@ enum CapabilityFlags : std::uint32_t {
     CAP_NATIVE_BRIDGE_7272 = 0x20,
     CAP_SERVER_OFFLOAD     = 0x40,
     CAP_SPATIAL_TTS        = 0x80, // Supports RELAY_FLAG_SPATIAL_HINT + 8-byte LE syntheticRouteId prefix
-    CAP_SPEAKING_IND       = 0x100 // Supports V1|TALKER / V1|SPEAKING speaking indicators
+    CAP_SPEAKING_IND       = 0x100, // Supports V1|TALKER / V1|SPEAKING speaking indicators
+    CAP_LOCAL_TTS_VITS     = 0x200  // Supports Piper/VITS multi-speaker sherpa-onnx TTS models
 };
 
 // Spatial / multi-voice server TTS routeId namespace (top byte 0xFE reserved so

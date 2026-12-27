@@ -1,5 +1,6 @@
 #include "ServerAudioPipeline.h"
 
+#include "VoiceParityHelpers.h"
 #include "WorkerIpc.hpp"
 
 #ifdef TWOW_VOICE_HAS_OPUS
@@ -79,6 +80,7 @@ void NormalizeOffloadConfig(ServerOffloadConfig& normalized) {
     normalized.sttLanguage = SanitizeSttLanguageCode(normalized.sttLanguage);
     if (normalized.sttLanguage.empty()) normalized.sttLanguage = "en";
     normalized.sttSecondaryLanguage = SanitizeSttLanguageCode(normalized.sttSecondaryLanguage);
+    normalized.ttsBackendMode = SanitizeTtsBackendMode(normalized.ttsBackendMode);
     normalized.ttsSpeed = ClampFloat(normalized.ttsSpeed, 0.65f, 1.35f, 0.85f);
     normalized.sameSpeakerGapMs = ClampU32(normalized.sameSpeakerGapMs, 0u, 2000u);
     normalized.maxPerSpeakerQueueSeconds = ClampU32(normalized.maxPerSpeakerQueueSeconds, 15u, 300u);
@@ -204,7 +206,10 @@ bool FillOsCsprng(std::uint8_t* out, std::size_t len) {
 }
 
 std::string MakeCacheKey(const ServerTtsJobRequest& r) {
-    return r.voiceKey + "|" + r.lang + "|" + r.text;
+    return r.voiceKey + "|" + r.lang + "|" +
+           std::to_string(static_cast<unsigned>(r.raceId)) + "|" +
+           std::to_string(static_cast<unsigned>(r.sex)) + "|" +
+           r.speakerName + "|" + r.text;
 }
 
 std::vector<std::uint8_t> EncodeWv1FrameBytes(ipc::FrameType type,
@@ -1205,6 +1210,19 @@ struct ServerAudioPipeline::Impl {
             return false;
         }
         std::vector<std::string> args;
+        const std::string backendMode = SanitizeTtsBackendMode(config.ttsBackendMode);
+        {
+            args.push_back("--backend");
+            args.push_back(backendMode);
+        }
+        if (!config.ttsEspeakDataDir.empty()) {
+            if (DirExistsPath(config.ttsEspeakDataDir)) {
+                args.push_back("--espeak-data");
+                args.push_back(ResolveAbsolutePath(config.ttsEspeakDataDir));
+            } else {
+                LogDebug("TTS espeak-data directory not found: " + config.ttsEspeakDataDir);
+            }
+        }
         args.push_back("--model");
         args.push_back(ResolveAbsolutePath(config.ttsModelDir));
         args.push_back("--addon-root");
@@ -1287,6 +1305,9 @@ struct ServerAudioPipeline::Impl {
             std::uint32_t ttsJobExpiryMsSnapshot = 30000u;
             std::uint32_t opusBitrateBpsSnapshot = 28000u;
             ServerAiBackendKind ttsBackendSnapshot = ServerAiBackendKind::Worker;
+            std::string ttsBackendModeSnapshot = "vits";
+            std::string ttsVitsVoiceOverrideSnapshot;
+            std::string ttsModelDirSnapshot;
             {
                 std::unique_lock<std::mutex> lock(ttsQueueMutex);
                 ttsQueueCv.wait(lock, [this]() {
@@ -1299,6 +1320,9 @@ struct ServerAudioPipeline::Impl {
                 ttsJobExpiryMsSnapshot = config.ttsJobExpiryMs;
                 opusBitrateBpsSnapshot = config.opusBitrateBps;
                 ttsBackendSnapshot = config.ttsBackend;
+                ttsBackendModeSnapshot = SanitizeTtsBackendMode(config.ttsBackendMode);
+                ttsVitsVoiceOverrideSnapshot = config.ttsVitsVoiceOverride;
+                ttsModelDirSnapshot = config.ttsModelDir;
             }
             const ServerTtsJobRequest& req = job.req;
 
@@ -1332,14 +1356,53 @@ struct ServerAudioPipeline::Impl {
                 continue;
             }
 
+            bool skipCancelledJob = false;
+            {
+                std::lock_guard<std::mutex> lock(ttsQueueMutex);
+                bool anyLive = false;
+                for (std::size_t i = 0; i < job.tickets.size(); ++i) {
+                    const std::unordered_map<std::uint64_t, std::uint64_t>::const_iterator eit =
+                        playerOrderEpochs.find(job.tickets[i].key.listenerGuid);
+                    if (eit == playerOrderEpochs.end() || eit->second == job.tickets[i].epoch) {
+                        anyLive = true;
+                        break;
+                    }
+                }
+                if (!anyLive) {
+                    skipCancelledJob = true;
+                }
+            }
+            if (skipCancelledJob) {
+                LogDebug("TTS skipped cancelled job before WriteFrame msgId=" + req.msgId);
+                continue;
+            }
             worker::SpeakPayload speak;
             speak.version = worker::kWorkerPayloadVersion;
             speak.flags = req.cacheEligible ? worker::kSpeakFlagNonPiiCacheEligible : 0u;
             speak.speed = ttsSpeedSnapshot;
             speak.expiryMs = ttsJobExpiryMsSnapshot;
             speak.lang = req.lang.empty() ? std::string("en") : req.lang;
-            speak.sex = worker::kSpeakSexUnspecified;
-            speak.voiceKey = req.voiceKey;
+            speak.sex = req.sex;
+            if (req.raceId > 0u) {
+                speak.race = std::to_string(static_cast<unsigned>(req.raceId));
+            }
+            speak.speakerName = req.speakerName;
+            const bool isVitsMode =
+                (ttsBackendModeSnapshot == "vits") ||
+                (ttsBackendModeSnapshot == "auto" &&
+                 !FileExistsPath(ttsModelDirSnapshot + "/lm_flow.onnx") &&
+                 !FileExistsPath(ttsModelDirSnapshot + "/lm_flow.int8.onnx") &&
+                 FileExistsPath(ttsModelDirSnapshot + "/model.onnx") &&
+                 FileExistsPath(ttsModelDirSnapshot + "/tokens.txt"));
+            if (isVitsMode && !req.voiceKey.empty() && !IsValidVitsVoiceKey(req.voiceKey)) {
+                if (!ttsVitsVoiceOverrideSnapshot.empty() && IsValidVitsVoiceKey(ttsVitsVoiceOverrideSnapshot)) {
+                    speak.voiceKey = ttsVitsVoiceOverrideSnapshot;
+                } else {
+                    speak.voiceKey.clear();
+                }
+            } else {
+                speak.voiceKey = req.voiceKey;
+            }
             speak.text = req.text;
             std::vector<std::uint8_t> speakBytes;
             if (!worker::EncodeSpeakPayload(speak, speakBytes)) {
@@ -1699,6 +1762,9 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
         m_impl->config.ttsWorkerPath != normalized.ttsWorkerPath ||
         m_impl->config.ttsModelDir != normalized.ttsModelDir ||
         m_impl->config.ttsVoicesAddonRoot != normalized.ttsVoicesAddonRoot ||
+        m_impl->config.ttsBackendMode != normalized.ttsBackendMode ||
+        m_impl->config.ttsEspeakDataDir != normalized.ttsEspeakDataDir ||
+        m_impl->config.ttsVitsVoiceOverride != normalized.ttsVitsVoiceOverride ||
         m_impl->config.allowMultiVoice != normalized.allowMultiVoice ||
         m_impl->config.multiVoiceSynthWorkers != normalized.multiVoiceSynthWorkers ||
         oldWorkerCacheDisabled != newWorkerCacheDisabled;
@@ -1706,6 +1772,9 @@ void ServerAudioPipeline::Configure(const ServerOffloadConfig& config) {
     const bool ttsCacheInvalidated =
         m_impl->config.ttsModelDir != normalized.ttsModelDir ||
         m_impl->config.ttsVoicesAddonRoot != normalized.ttsVoicesAddonRoot ||
+        m_impl->config.ttsBackendMode != normalized.ttsBackendMode ||
+        m_impl->config.ttsEspeakDataDir != normalized.ttsEspeakDataDir ||
+        m_impl->config.ttsVitsVoiceOverride != normalized.ttsVitsVoiceOverride ||
         m_impl->config.ttsWorkerPath != normalized.ttsWorkerPath ||
         m_impl->config.ttsBackend != normalized.ttsBackend ||
         opusBitrateChanged ||
@@ -1915,8 +1984,20 @@ bool ServerAudioPipeline::SubmitTtsLine(const ServerTtsJobRequest& request) {
         std::lock_guard<std::mutex> lock(m_impl->ttsQueueMutex);
         maxQueueSnapshot = m_impl->config.maxTtsQueue;
         if (m_impl->ttsJobs.size() >= m_impl->config.maxTtsQueue) {
-            Impl::InternalTtsJob dropped = std::move(m_impl->ttsJobs.front());
-            m_impl->ttsJobs.pop_front();
+            // Find the lowest-priority oldest job; reject incoming if it is lower priority.
+            std::size_t victimIdx = 0;
+            std::uint8_t lowestPrio = m_impl->ttsJobs[0].req.priority;
+            for (std::size_t idx = 1; idx < m_impl->ttsJobs.size(); ++idx) {
+                if (m_impl->ttsJobs[idx].req.priority < lowestPrio) {
+                    lowestPrio = m_impl->ttsJobs[idx].req.priority;
+                    victimIdx = idx;
+                }
+            }
+            if (request.priority < lowestPrio) {
+                return false;
+            }
+            Impl::InternalTtsJob dropped = std::move(m_impl->ttsJobs[victimIdx]);
+            m_impl->ttsJobs.erase(m_impl->ttsJobs.begin() + static_cast<std::ptrdiff_t>(victimIdx));
             droppedMsgId = dropped.req.msgId;
             droppedOldest = true;
             for (std::size_t i = 0; i < dropped.tickets.size(); ++i) {
@@ -1933,7 +2014,16 @@ bool ServerAudioPipeline::SubmitTtsLine(const ServerTtsJobRequest& request) {
             job.tickets.push_back(
                 m_impl->AssignStreamTicketLocked(uniqueListeners[i], request.spatialRouteId));
         }
-        m_impl->ttsJobs.push_back(std::move(job));
+        // Priority-ordered insert: higher priority ahead; equal priority remains FIFO.
+        std::deque<Impl::InternalTtsJob>::iterator insertAt = m_impl->ttsJobs.end();
+        for (std::deque<Impl::InternalTtsJob>::iterator it = m_impl->ttsJobs.begin();
+             it != m_impl->ttsJobs.end(); ++it) {
+            if (job.req.priority > it->req.priority) {
+                insertAt = it;
+                break;
+            }
+        }
+        m_impl->ttsJobs.insert(insertAt, std::move(job));
     }
     if (droppedOldest) {
         m_impl->LogDebug("TTS job queue full (max=" + std::to_string(maxQueueSnapshot) +

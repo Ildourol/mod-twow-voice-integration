@@ -4,6 +4,7 @@
 // it standalone; the thin core script adapters live in VoiceIntegrationModule.cpp.
 
 #include "TwowVoice/VoiceProtocol.hpp"
+#include "VoiceParityHelpers.h"
 #include "TwowVoice/VoiceConfig.hpp"
 #include "TwowVoice/AddonFrameCodec.hpp"
 #include "TwowVoice/ServerAudioBus.hpp"
@@ -174,6 +175,7 @@ inline std::string WowLangIdToBcp47(std::uint32_t langId) {
 // (leading space before single '.'/'!' while preserving '..'/'!!').
 inline std::string SanitizeVoiceText(const std::string& in) {
     std::string text = StripControlCharsForVoice(in);
+    text = StripWowMarkupForVoice(text);
     text = SanitizeCommandLikeChat(text);
     text = TruncateUtf8Bytes(text, kMaxSpokenTextBytes);
     return text;

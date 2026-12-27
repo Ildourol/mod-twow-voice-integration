@@ -104,6 +104,23 @@ inline std::uint8_t ComputeEffectiveSttLangMode(std::uint8_t requestedMode,
     return 2u;
 }
 
+inline std::string SanitizeTtsBackendMode(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    if (out == "vits" || out == "piper") return "vits";
+    if (out == "auto") return "auto";
+    return out == "pocket" ? "pocket" : "vits";
+}
+
 struct ServerOffloadConfig {
     bool enabled = true;
     ServerAiBackendKind ttsBackend = ServerAiBackendKind::Worker;
@@ -113,6 +130,9 @@ struct ServerOffloadConfig {
     std::string ttsWorkerPath;
     std::string ttsModelDir;
     std::string ttsVoicesAddonRoot; // directory whose child `voices/` holds reference .mp3 clips
+    std::string ttsBackendMode = "vits"; // pocket | vits | auto
+    std::string ttsEspeakDataDir;          // optional espeak-ng-data directory for Piper/VITS
+    std::string ttsVitsVoiceOverride;      // optional "vits:<model_id>:<sid>" override when VITS active
     std::string sttWorkerPath;
     std::string sttModelDir;
     std::string sttLanguage = "en";
@@ -149,6 +169,12 @@ struct ServerTtsJobRequest {
     // 0 = legacy 2D flat TTS; non-zero = synthetic 0xFE... speaker routeId with
     // RELAY_FLAG_SPATIAL_HINT + 8-byte LE routeId prefix on every TTS frame.
     std::uint64_t spatialRouteId = 0;
+    // Higher priority served first (Whisper/Yell > Party/Raid > Guild > Say > NPC > World).
+    std::uint8_t priority = 20u;
+    // Optional speaker metadata forwarded to worker SpeakPayload (0/empty = unspecified).
+    std::uint8_t raceId = 0u;
+    std::uint8_t sex = 0u;
+    std::string speakerName;
 };
 
 struct ServerSttCompletion {

@@ -146,8 +146,8 @@ TwowVoiceIntegration.NpcYellVoiceEnabled = 1
 #     1          : Mirrors the active chat channel even if World/Channel, Guild, Officer,
 #                  Raid, Raid Warning, Battleground, Yell, Emote, or Whisper (falls back to
 #                  PARTY/SAY if the target is unavailable).
-#     Default: 0
-TwowVoiceIntegration.SttAutoAllChannels = 0
+#     Default: 1
+TwowVoiceIntegration.SttAutoAllChannels = 1
 
 # TwowVoiceIntegration.AllowBotVoice
 #     Master server policy switch for bot/NPC voice modes (Option 2 `both` and Option 3 `bots`).
@@ -291,9 +291,18 @@ TwowVoiceIntegration.ServerOffload.TtsBackend = worker
 TwowVoiceIntegration.ServerOffload.SttBackend = worker
 
 # Server-side worker binary & model/voice pack paths (Windows or Linux paths).
+# Primary recommended TTS: Piper/VITS (fast, multi-race). PocketTTS is kept in worker code
+# only as an optional fallback and does NOT need to be downloaded by default.
 TwowVoiceIntegration.ServerOffload.TtsWorkerPath = twow-voice-tts.exe
-TwowVoiceIntegration.ServerOffload.TtsModelDir = voice_models/tts
+TwowVoiceIntegration.ServerOffload.TtsModelDir = voice_models/vits/spoken-players-en
 TwowVoiceIntegration.ServerOffload.TtsVoicesAddonRoot = voice_models
+# TTS engine mode passed to twow-voice-tts: vits (Piper/VITS, recommended default) | pocket (optional fallback) | auto
+TwowVoiceIntegration.ServerOffload.TtsBackendMode = vits
+# Optional path to espeak-ng-data folder (needed for Piper/VITS models with has_espeak=1).
+# Linux Ubuntu 24.04 ARM64 default: /usr/share/espeak-ng-data
+TwowVoiceIntegration.ServerOffload.TtsEspeakDataDir = espeak-ng-data
+# Optional fixed VITS voice override (format: vits:<model_id>:<sid>). Empty = auto race/gender pick.
+TwowVoiceIntegration.ServerOffload.TtsVitsVoiceOverride =
 TwowVoiceIntegration.ServerOffload.SttWorkerPath = twow-voice-stt.exe
 TwowVoiceIntegration.ServerOffload.SttModelDir = voice_models/stt
 TwowVoiceIntegration.ServerOffload.SttLanguage = en

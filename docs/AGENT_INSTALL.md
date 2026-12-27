@@ -7,6 +7,7 @@ Deterministic, safety-gated installation procedure for AI coding agents deployin
 ## 1. Mission Rules & Target Truth
 
 - **Primary target:** Turtle WoW 1.18.1 (build 7272) on `Ildourol/core` (vMaNGOS). Never assume WotLK 12340, CoA64, or Vanilla 1.12.1 5875 compatibility without evidence.
+- **Primary TTS — Piper/VITS (external download, no weights bundled):** See [`docs/EXTERNAL_VITS_VOICES.md`](EXTERNAL_VITS_VOICES.md) for the exact `https://huggingface.co/sahnetee/spoken-players` guide (**do NOT bundle weights in GitHub releases**), open-license `rhasspy/piper-voices` alternatives for other languages, `-DTWOW_ENABLE_ESPEAK_NG=ON` build instructions (Ubuntu 24.04 ARM64 & Windows 11), and the ready-to-paste agent prompt. **PocketTTS is kept in code as an optional fallback only — do NOT download PocketTTS weights (~644 MB) unless the user explicitly asks.**
 - **Preserve existing engines:** Never duplicate or replace `mod-twow-azeroth-voices` (LLM engine, memories, personalities) or `TortoiseBots-extended` gameplay ownership.
 - **Evidence discipline:** Label every claim as **observed**, **inferred**, **proposed**, **implemented**, **statically checked**, or **runtime verified**. Cite file paths, commands, exit codes, and missing evidence.
 - **Zero secrets:** Never write, echo, commit, or request literal API keys in `.conf`, git, logs, fixtures, or client packages.
@@ -85,14 +86,11 @@ Execute **only** the steps explicitly approved by the operator:
    - Apply `mod-twow-proximity-voice/data/sql/characters/001_twow_voice_init.sql` (the single canonical schema file; additive `CREATE TABLE IF NOT EXISTS`, auto-discovered when `Database.AutoUpdate.Enabled = 1`).
    - Verify `twow_voice_schema_migrations` row exists with matching SHA-256.
    - Confirm `sql/manual_rollback/001_twow_voice_rollback.sql.manual` (or any renamed `.sql` copy) is **not** inside `data/sql/`.
-5. **Provision workers & models (Gate 2):**
-   - Windows: Extract `TwowVoice-Server-Workers-V1.0.zip` (SHA-256 `65ac621086c3e5b6c41c02a5680ef0550fc1c9e30046545ba2fafdab94cc5bd8`) into `Server\bin\`.
-   - Download models with explicit operator license approval:
-     - Windows: `.\tools\Get-VoiceModels.ps1 -ManifestPath .\tools\MODEL_PACK_MANIFEST.json -ModelRoot "<Server\bin>\voice_models" -IncludeTts -Download -AcceptModelLicenses`
-     - Linux: `./tools/install-voice-integration.sh --prefix "<prefix>" --download-models --include-tts --accept-model-licenses`
-   - Extract PocketTTS `.tar.bz2` archives with `tar -xjf` so all 7 required files sit directly inside `voice_models/tts/`.
+5. **Provision V2.0 Piper/VITS workers & external English models (Gate 2):**
+   - **Recommended standard:** Use `twow-voice-workers` **`V2.0`** (Linux ARM64 / Linux x64 / Windows x64) with `libespeak-ng1` + `espeak-ng-data` on Linux (or `libespeak-ng.dll` + `espeak-ng-data\` on Windows).
+   - Verify or download the **144 English Piper/VITS files + 2 STT files (Whisper + Silero)** using [`tools/install_english_piper.py`](../tools/install_english_piper.py) — offline verify by default, `--download-after-rights-confirmed` only after operator reviews upstream terms (`sahnetee/spoken-players` carries `license: other`; never bundle weights in Git or releases).
+   - Follow [`docs/EXTERNAL_VITS_VOICES.md`](EXTERNAL_VITS_VOICES.md) for the full Piper/VITS setup. **Do NOT download PocketTTS weights (~644 MB) or the 120 MP3 clips** unless the operator explicitly requests legacy PocketTTS fallback (`V1.0`).
    - On Windows, verify VC++ 2015–2022 Redistributable (x64) is installed if DLL load fails.
-   - On Linux, follow [`docs/LINUX_WORKERS.md`](LINUX_WORKERS.md).
 
 ---
 

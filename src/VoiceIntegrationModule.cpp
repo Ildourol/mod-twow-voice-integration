@@ -152,7 +152,7 @@ ModuleRuntimeConfig LoadModuleConfig() {
     cfg.officerVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.OfficerVoiceEnabled", false);
     cfg.npcSayVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.NpcSayVoiceEnabled", true);
     cfg.npcYellVoiceEnabled = sConfig.GetBoolDefault("TwowVoiceIntegration.NpcYellVoiceEnabled", true);
-    cfg.sttAutoAllChannels = sConfig.GetBoolDefault("TwowVoiceIntegration.SttAutoAllChannels", false);
+    cfg.sttAutoAllChannels = sConfig.GetBoolDefault("TwowVoiceIntegration.SttAutoAllChannels", true);
     cfg.allowBotVoice = sConfig.GetBoolDefault("TwowVoiceIntegration.AllowBotVoice", true);
     cfg.botsHearRadius = ClampBotsHearRadius(
         static_cast<float>(ConfigDouble("TwowVoiceIntegration.BotsHearRadius", 40.0)));
@@ -269,8 +269,11 @@ ModuleRuntimeConfig LoadModuleConfig() {
     const char* defaultSttBin = "./twow-voice-stt";
 #endif
     offload.ttsWorkerPath = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsWorkerPath", defaultTtsBin));
-    offload.ttsModelDir = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsModelDir", "voice_models/tts"));
+    offload.ttsModelDir = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsModelDir", "voice_models/vits/spoken-players-en"));
     offload.ttsVoicesAddonRoot = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsVoicesAddonRoot", "voice_models"));
+    offload.ttsBackendMode = SanitizeTtsBackendMode(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsBackendMode", "vits"));
+    offload.ttsEspeakDataDir = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsEspeakDataDir", "espeak-ng-data"));
+    offload.ttsVitsVoiceOverride = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.TtsVitsVoiceOverride", ""));
     offload.sttWorkerPath = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.SttWorkerPath", defaultSttBin));
     offload.sttModelDir = TrimAscii(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.SttModelDir", "voice_models/stt"));
     offload.sttLanguage = SanitizeSttLanguageCode(sConfig.GetStringDefault("TwowVoiceIntegration.ServerOffload.SttLanguage", "en"));
@@ -1406,6 +1409,14 @@ bool VoiceIntegrationModule::HandleAvReplyForListener(const VoiceReplyRecipientE
     req.listenerGuids.push_back(evt.intendedRecipientGuid);
     req.cacheEligible = true;
     req.spatialRouteId = spatialRouteId;
+    const std::uint16_t replyFlags = static_cast<std::uint16_t>(
+        (evt.isNpc || scope == SpeechScope::NpcSay || scope == SpeechScope::NpcYell)
+            ? LINE_FLAG_IS_NPC
+            : LINE_FLAG_IS_BOT);
+    req.priority = ComputeTtsJobPriority(scope, replyFlags);
+    req.raceId = hasRaceGender ? resolvedRaceId : 0u;
+    req.sex = hasRaceGender ? WowGenderToSpeakSex(resolvedGender) : 0u;
+    req.speakerName = evt.speakerName;
     if (!offload->SubmitTtsLine(req)) {
         if (!visibleChatBypass) {
             std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -3404,6 +3415,10 @@ void VoiceIntegrationModule::OnOutboundChatTap(std::uint64_t recipientGuid, cons
         req.cacheEligible = (acceptedMeta.scope == SpeechScope::NpcSay ||
                              acceptedMeta.scope == SpeechScope::NpcYell);
         req.spatialRouteId = spatialRouteId;
+        req.priority = ComputeTtsJobPriority(acceptedMeta.scope, acceptedMeta.flags);
+        req.raceId = (line.hasRaceGender != 0u) ? line.raceId : 0u;
+        req.sex = (line.hasRaceGender != 0u) ? WowGenderToSpeakSex(line.gender) : 0u;
+        req.speakerName = line.senderName;
         const bool submitted = offload->SubmitTtsLine(req);
         if (m_debugLogging) {
             sLog.Out(LOG_BASIC, LOG_LVL_MINIMAL,

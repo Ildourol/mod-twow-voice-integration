@@ -1,7 +1,15 @@
 # Linux Server Workers Guide (`mod-twow-voice-integration`)
 
-> **Linux workers are now available in two self-contained ways** (while keeping GPL-3.0 TTS code strictly outside GPL-2.0 `mangosd` / `mod-twow-voice-integration`):
-> 1. **Prebuilt release tarballs (recommended):** `TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz` and `TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz` on [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0) and [`twow-voice-workers` V1.0](https://github.com/Ildourol/twow-voice-workers/releases/tag/V1.0) — built natively on GitHub Actions (`ubuntu-24.04-arm` & `ubuntu-24.04`), including both ELF binaries (`0755`), `SHA256SUMS.txt`, 120 `.mp3` clips, `VOICE_PACK_LICENSE.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+> **Recommended Standard (`V2.0` — Piper/VITS + `espeak-ng`):**
+> Use [`Ildourol/twow-voice-workers` V2.0](https://github.com/Ildourol/twow-voice-workers/releases/tag/V2.0) (`TwowVoice-Server-Workers-V2.0-linux-arm64.tar.gz` / `linux-x64.tar.gz`), built natively on GitHub Actions (`ubuntu-24.04-arm` & `ubuntu-24.04`) with `-DTWOW_ENABLE_ESPEAK_NG=ON -DGGML_OPENMP=OFF`.
+> Install runtime deps: `sudo apt-get install -y --no-install-recommends libespeak-ng1 espeak-ng-data`.
+> Stage the 48 English Piper/VITS voices + Whisper STT + Silero VAD externally using [`tools/install_english_piper.py`](../tools/install_english_piper.py) and [`docs/EXTERNAL_VITS_VOICES.md`](EXTERNAL_VITS_VOICES.md).
+> **Do NOT use the legacy `V1.0` archive for Piper/VITS** — `V1.0` below is retained strictly as an optional PocketTTS fallback reference.
+
+---
+
+> **Legacy `V1.0` Reference (PocketTTS + 120 MP3 clips — not recommended for new installs):**
+> 1. **Prebuilt release tarballs:** `TwowVoice-Server-Workers-V1.0-linux-arm64.tar.gz` and `TwowVoice-Server-Workers-V1.0-linux-x64.tar.gz` on [`mod-twow-voice-integration` V1.0](https://github.com/Ildourol/mod-twow-voice-integration/releases/tag/V1.0) and [`twow-voice-workers` V1.0](https://github.com/Ildourol/twow-voice-workers/releases/tag/V1.0) — built natively on GitHub Actions (`ubuntu-24.04-arm` & `ubuntu-24.04`), including both ELF binaries (`0755`), `SHA256SUMS.txt`, 120 `.mp3` clips, `VOICE_PACK_LICENSE.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 > 2. **Build from source (any Linux arch):** [`Ildourol/twow-voice-workers`](https://github.com/Ildourol/twow-voice-workers) (`V1.0`, commit `4a06b98d680946de3d3659b30e58cf1039aef807`).
 >
 > *(Note: `TwowVoice-Server-Workers-V1.0.zip` remains Windows x64 `.exe` only.)*
